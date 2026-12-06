@@ -35,6 +35,8 @@ export class Objects3D {
   private geometriesManager: GeometriesManager;
   private camera: Camera;
 
+  private destroyed = false;
+
   constructor(props: Constructor) {
     const { gl, texturesManager, geometriesManager, camera } = props;
     if (!gl) throw new Error('WebGL2 not supported, cannot create Objects3D');
@@ -152,10 +154,23 @@ export class Objects3D {
   }
 
   public destroy() {
+    // Idempotent: repeated destruction must never throw.
+    if (this.destroyed) return;
+    this.destroyed = true;
+
     if (this.jet1) this.jet1.destroy();
     if (this.jet2) this.jet2.destroy();
     if (this.bgMesh) this.bgMesh.destroy();
     if (this.jetProgram1) this.jetProgram1.destroy();
     if (this.jetProgram2) this.jetProgram2.destroy();
+    // The background shader program used to leak here - release it as well.
+    if (this.bgProgram) this.bgProgram.destroy();
+
+    this.jet1 = null;
+    this.jet2 = null;
+    this.bgMesh = null;
+    this.jetProgram1 = null;
+    this.jetProgram2 = null;
+    this.bgProgram = null;
   }
 }

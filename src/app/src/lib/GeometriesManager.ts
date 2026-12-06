@@ -7,6 +7,7 @@ interface AddGeometry {
 
 export class GeometriesManager {
   private isReady = false;
+  private destroyed = false;
   private loadedGeometries: Map<string, GeometryObject> = new Map();
 
   constructor() {}
@@ -50,6 +51,9 @@ export class GeometriesManager {
   }
 
   public destroy() {
+    // Idempotent: repeated destruction must never throw.
+    if (this.destroyed) return;
+    this.destroyed = true;
     this.loadedGeometries.clear();
   }
 }

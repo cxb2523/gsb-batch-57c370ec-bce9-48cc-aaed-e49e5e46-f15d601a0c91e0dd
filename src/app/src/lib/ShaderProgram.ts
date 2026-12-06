@@ -29,6 +29,8 @@ export class ShaderProgram {
 
   private uniformLocations = new Map<string, WebGLUniformLocation>();
 
+  private destroyed = false;
+
   public texturesToUse: TextureToUse[] = [];
   private uniforms: Uniforms = {};
 
@@ -185,6 +187,14 @@ export class ShaderProgram {
   }
 
   public destroy() {
-    this.gl.deleteProgram(this.program);
+    // Idempotent: repeated destruction must never throw.
+    if (this.destroyed) return;
+    this.destroyed = true;
+
+    if (this.program) {
+      this.gl.deleteProgram(this.program);
+    }
+    this.program = null;
+    this.uniformLocations.clear();
   }
 }

@@ -29,6 +29,8 @@ export class Mesh {
 
   private modelMatrix = mat4.create();
 
+  private destroyed = false;
+
   public position = vec3.fromValues(0, 0, 0);
   public scale = vec3.fromValues(1, 1, 1);
   public rotation = vec3.fromValues(0, 0, 0);
@@ -136,9 +138,18 @@ export class Mesh {
   }
 
   public destroy() {
-    this.gl.deleteBuffer(this.positionBuffer);
-    this.gl.deleteBuffer(this.normalBuffer);
-    this.gl.deleteBuffer(this.uvBuffer);
-    this.gl.deleteVertexArray(this.VAO);
+    // Idempotent: repeated destruction must never throw.
+    if (this.destroyed) return;
+    this.destroyed = true;
+
+    if (this.positionBuffer) this.gl.deleteBuffer(this.positionBuffer);
+    if (this.normalBuffer) this.gl.deleteBuffer(this.normalBuffer);
+    if (this.uvBuffer) this.gl.deleteBuffer(this.uvBuffer);
+    if (this.VAO) this.gl.deleteVertexArray(this.VAO);
+
+    this.positionBuffer = null;
+    this.normalBuffer = null;
+    this.uvBuffer = null;
+    this.VAO = null;
   }
 }

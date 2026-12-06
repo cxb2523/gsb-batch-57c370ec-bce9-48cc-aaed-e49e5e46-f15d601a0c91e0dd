@@ -1,12 +1,12 @@
 import { globalState } from './utils/globalState';
 import { constants } from './utils/constants';
-import { debounce } from './utils/debounce';
 import { Scene } from './Scene';
 
 export class App {
   private rafId: number | null = null;
   private isResumed = true;
   private lastFrameTime: number | null = null;
+  private destroyed = false;
   private scene = new Scene();
 
   constructor() {
@@ -17,17 +17,18 @@ export class App {
     this.onResize();
   }
 
-  private onResizeDebounced = debounce(() => this.onResize(), 300);
-
-  private onResize() {
-    if (!globalState.canvasEl) return;
+  // Resize is handled synchronously: the canvas drawing buffer and the
+  // offscreen framebuffer texture must be rebuilt on every size change so the
+  // rendered frame never lags behind the viewport (no stretching / black bars).
+  private onResize = () => {
+    if (this.destroyed || !globalState.canvasEl) return;
     const bounds = globalState.canvasEl.getBoundingClientRect();
     const stageX = bounds.width;
     const stageY = bounds.height;
     globalState.stageSize.value = [stageX, stageY];
 
     this.scene.onResize();
-  }
+  };
 
   private setPixelRatio(pixelRatio: number) {
     globalState.pixelRatio.value = pixelRatio;
@@ -42,7 +43,7 @@ export class App {
   };
 
   private addListeners() {
-    window.addEventListener('resize', this.onResizeDebounced);
+    window.addEventListener('resize', this.onResize);
     window.addEventListener('visibilitychange', this.onVisibilityChange);
   }
 
@@ -80,8 +81,12 @@ export class App {
   }
 
   public destroy() {
+    // Idempotent: repeated destruction must never throw.
+    if (this.destroyed) return;
+    this.destroyed = true;
+
     this.stopAppFrame();
-    window.removeEventListener('resize', this.onResizeDebounced);
+    window.removeEventListener('resize', this.onResize);
     window.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.scene.destroy();
   }
