@@ -75,14 +75,14 @@
          docs/embedding.md, "Two layouts in one viewer". -->
     <gds-lens id="viewer"></gds-lens>
 
-    <!-- Emscripten's output, loaded as a classic script for the
-         createGdstkModule global it defines. -->
-    <script src="gds-lens-engine.js"></script>
     <!-- The same VS Code ViewerHost the single-file editor uses: one viewer
-         means one .lyp, one marker overlay and one pending pick, so there is
-         nothing about a comparison for it to know beyond which slot an
-         incoming layout belongs in. Must precede gds-lens.js, which reads
-         window.gdsLensHost as it starts. -->
+         means one .lyp and one marker overlay, so the host has no sync
+         controller of its own. Layout and marker messages are stamped with
+         the pane ('left'/'right') they belong to so each side's remembered
+         marker library is restored to the right slot; the page's A/B bar is
+         also what the host uses to recognise the comparison page. Must
+         precede gds-lens.js, which reads window.gdsLensHost as it starts. -->
+    <script src="gds-lens-engine.js"></script>
     <script src="gds-lens-host.js"></script>
     <script src="gds-lens.js"></script>
 </body>

@@ -44,7 +44,18 @@ class Uri {
     static joinPath(u, ...parts) {
         return new Uri(u.scheme, u.authority, path.posix.join(u.path, ...parts));
     }
-    get fsPath() { return this.path; }
+    // Mirrors vscode.Uri.fsPath on the platforms these tests run on. The
+    // URI *path* of a Windows drive file is "/D:/dir/file.gds" (and a UNC
+    // share is "//server/share/dir"), but fsPath is the native form
+    // "D:\dir\file.gds" / "\\server\share\dir". Returning this.path verbatim
+    // made Node's fs throw ENOENT on every fixture read under Windows.
+    get fsPath() {
+        if (this.scheme !== 'file') return this.path;
+        const drive = /^\/([a-zA-Z]:)[/](.*)$/.exec(this.path);
+        if (drive) return drive[1] + '\\' + drive[2].replace(/\//g, '\\');
+        if (this.authority) return '\\\\' + this.authority + this.path.replace(/\//g, '\\');
+        return this.path;
+    }
     toString() { return this.scheme + '://' + this.authority + encodeURI(this.path); }
 }
 
@@ -234,14 +245,16 @@ function extensionContext() {
 
 // Runs src/webview-host.js as the webview would, against a stubbed window.
 // `send(data)` delivers a message from the extension host; `out` collects
-// what the page posts back.
+// what the page posts back. `doc` is the fake document the host touches
+// (querySelector for the compare page's A/B labels and the compare-bar
+// detection); an empty object keeps the single-editor path working.
 const hostSrc = fs.readFileSync(path.join(REPO, 'src', 'webview-host.js'), 'utf8');
-function loadWebviewHost(userAgent = '') {
+function loadWebviewHost(userAgent = '', doc = {}) {
     const listeners = [];
     const out = [];
     const win = { addEventListener: (_t, f) => listeners.push(f) };
     const run = new Function('window', 'document', 'navigator', 'acquireVsCodeApi', hostSrc);
-    run(win, {}, { userAgent }, () => ({ postMessage: (m) => out.push(m) }));
+    run(win, doc, { userAgent }, () => ({ postMessage: (m) => out.push(m) }));
     return { host: win.gdsLensHost, out, send: (data) => listeners.forEach((f) => f({ data })) };
 }
 

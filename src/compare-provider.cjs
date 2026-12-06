@@ -25,7 +25,10 @@ const {
     buildWebviewHtml,
     createLayoutLoader,
     createReadyGate,
-    postShortcuts
+    postShortcuts,
+    rememberedMarkerUri,
+    rememberMarkerUri,
+    forgetMarkerUri
 } = require('./shared.cjs');
 
 // Reused from the single editor's remembered-.lyp key: a .lyp is a styling
@@ -36,6 +39,51 @@ const {
 const LAST_LYP_PATH_KEY = 'GDS-Lens.lastLypPath';
 
 const LAYOUT_EXTENSION_RE = /\.(gds|oas|oasis)(\.gz)?$/i;
+
+// The two pane names the protocol uses. 'left' is slot A in the viewer and
+// 'right' is slot B (see slotOf in webview-host.js); everything inbound is
+// normalised through this so a missing/unknown stamp lands on A, the
+// primary slot -- the same default the host applies to unstamped messages.
+function normalizePaneName(pane) {
+    return pane === 'right' ? 'right' : 'left';
+}
+
+// Which panes a reloadFile request should re-read. The banner is one banner
+// over two files, but each loader records whether its own file reported a
+// change (`pane.stale`, set by the post wrapper below), so the answer is the
+// stale subset. With nothing marked stale -- a manual reload request with no
+// pending change banner -- both panes are re-read, preserving the old
+// "reload the comparison" behaviour. Pulled out of the message handler so
+// the single-side rule is unit-testable without a filesystem watcher.
+function chooseReloadPanes(panes) {
+    const stale = panes.filter((pane) => pane.stale);
+    return stale.length ? stale : panes;
+}
+
+// Restore one pane's remembered marker library into the shared overlay. The
+// memory lives in the same per-layout URI map the single-file editor uses
+// (with the legacy fsPath-key fallback). Returns:
+//   'sent'   a remembered file was read and its markers posted (pane-stamped);
+//   'none'   this layout has no remembered marker, so nothing is posted --
+//            there is deliberately no empty markers message, and A's memory
+//            can never be posted under B's pane;
+//   'failed' a remembered file could not be read/decoded or was over the cap:
+//            postMarkers has already shown the readable error, and the stale
+//            memory is dropped here so it is not retried on every reopen.
+// `post` is the panel's disposed-guarded postMessage wrapper.
+async function restorePaneMarker({ context, pane, post }) {
+    const savedUri = rememberedMarkerUri(context, pane.uri);
+    if (!savedUri) return 'none';
+    const panePost = (message) => post({ ...message, pane: pane.pane });
+    const ok = await postMarkers(panePost, savedUri);
+    if (ok) return 'sent';
+    await forgetMarkerUri(context, pane.uri);
+    // Release any marker-pick promise the webview host may be holding (the
+    // restore burst has none, but the message is harmless there) and let the
+    // host clear its pane attribution instead of waiting forever.
+    post({ type: 'markerLoadError', pane: pane.pane });
+    return 'failed';
+}
 
 class CompareViewProvider {
     constructor(context, viewerKeys) {
@@ -167,10 +215,12 @@ class CompareViewProvider {
         });
         disposables.push(this.viewerKeys.track(panel));
 
-        // Unstamped: there is one viewer, so a .lyp or marker message has
-        // nothing to be about but the whole of it. Only the layout messages
-        // below carry a pane, and only because a layout has to land in the
-        // right slot.
+        // The shared .lyp is genuinely global to the one viewer and is sent
+        // unstamped. Layout messages and marker messages carry a pane: a
+        // layout has to land in the right slot, and each pane's marker
+        // library is remembered under that pane's own layout URI, so a
+        // marker push has to say which side it belongs to -- the webview
+        // host uses it for attribution and the A/B label alignment.
         const post = (message) => {
             if (disposed) return;
             panel.webview.postMessage(message);
@@ -179,8 +229,8 @@ class CompareViewProvider {
         logger.appendLine('\n>>> Opening comparison: ' + uriLeft.toString() + ' <-> ' + uriRight.toString());
 
         const panes = {
-            left: { uri: uriLeft, name: baseName(uriLeft) },
-            right: { uri: uriRight, name: baseName(uriRight) }
+            left: { pane: 'left', uri: uriLeft, name: baseName(uriLeft) },
+            right: { pane: 'right', uri: uriRight, name: baseName(uriRight) }
         };
         for (const paneName of Object.keys(panes)) {
             const info = panes[paneName];
@@ -212,9 +262,13 @@ class CompareViewProvider {
             disposables.push({ dispose: () => info.loader.dispose() });
         }
 
-        // Both layouts and the remembered .lyp, in one function because a
-        // webview that reloaded comes back holding none of it and asks for the
-        // lot again (see createReadyGate).
+        // Everything the panel holds, in one function because a webview that
+        // reloaded comes back holding none of it and asks for the lot again
+        // (see createReadyGate): display preferences and shortcuts first,
+        // then both layouts, the shared remembered .lyp, and finally each
+        // pane's own remembered marker library. The same function serves
+        // the first open and every reconnect, so the recovery story cannot
+        // drift between them.
         const sendEverything = async () => {
             postDisplayPrefs(this.context, post);
             postShortcuts(this.context, post, { compare: true });
@@ -232,6 +286,18 @@ class CompareViewProvider {
             if (savedLypUri && !(await postLyp(post, savedLypUri))) {
                 await this.context.globalState.update(LAST_LYP_PATH_KEY, undefined);
             }
+
+            // Re-apply each layout's own remembered marker database, keyed by
+            // that pane's layout URI in the shared marker map. Only a pane
+            // with a readable memory is sent; a missing entry posts nothing,
+            // and every marker message is stamped with its own pane, so A's
+            // database can never be applied to B. A read/decode failure drops
+            // that pane's memory (inside restorePaneMarker) after the readable
+            // error from postMarkers. Sequential rather than parallel so the
+            // left-then-right order is deterministic on the single overlay.
+            for (const pane of [panes.left, panes.right]) {
+                await restorePaneMarker({ context: this.context, pane, post });
+            }
         };
 
         // Listening before the HTML is assigned, which is what starts the page
@@ -246,11 +312,12 @@ class CompareViewProvider {
             if (message.command === 'reloadFile') {
                 // One viewer, one reload banner, two files behind it. Reload
                 // whichever of them reported a change -- which this side
-                // already knows (see the post wrapper above), so the viewer
-                // does not have to tell us and does not have to carry a
-                // notion of which layout a banner belongs to.
-                const stale = Object.values(panes).filter((pane) => pane.stale);
-                const targets = stale.length ? stale : Object.values(panes);
+                // already knows (see the post wrapper above) and
+                // chooseReloadPanes turns into the target list. A reload uses
+                // sendLayout(true), so the viewer keeps the shared camera and
+                // layer visibility; only the bytes of the stale side(s) are
+                // re-read.
+                const targets = chooseReloadPanes(Object.values(panes));
                 await Promise.all(targets.map((pane) => pane.loader.sendLayout(true)));
                 return;
             }
@@ -284,25 +351,49 @@ class CompareViewProvider {
             } else if (message.command === 'unloadLypFile') {
                 await this.context.globalState.update(LAST_LYP_PATH_KEY, undefined);
             } else if (message.command === 'loadMarkerFile') {
-                // Not remembered per layout the way the single editor does
-                // (MARKER_PATHS_KEY): with two layouts and one shared marker
-                // overlay, "which file's remembered marker" has no single
-                // right answer, so a comparison session starts with none and
-                // an explicit pick each time.
+                // The viewer has one Markers row and one shared overlay, so the
+                // webview host stamps the pick with the pane the user is
+                // currently on (the blend side; see webview-host.js). Default
+                // to A/left for an unstamped message. The picked database is
+                // remembered under THAT pane's layout URI in the same map the
+                // single editor uses, so the next time this pair opens each
+                // side restores its own marker library. The dialog opens next
+                // to the attributed pane's layout rather than always A's.
+                const pane = panes[normalizePaneName(message.pane)];
                 const fileUri = await vscode.window.showOpenDialog({
                     canSelectMany: false,
                     openLabel: 'Load Marker Database',
-                    defaultUri: vscode.Uri.joinPath(uriLeft, '..'),
+                    defaultUri: vscode.Uri.joinPath(pane.uri, '..'),
                     filters: {
                         'Marker databases': ['lyrdb', 'rdb', 'rve', 'results', 'db', 'ascii', 'txt', 'gz'],
                         'All files': ['*']
                     }
                 });
                 if (fileUri && fileUri[0]) {
-                    await postMarkers(post, fileUri[0]);
+                    const panePost = (markerMessage) => post({ ...markerMessage, pane: pane.pane });
+                    // Read/decode through the shared size-cap + gzip path
+                    // first: only a database that actually loads is worth
+                    // remembering, and the markersLoaded answer also resolves
+                    // the host's outstanding pick promise.
+                    const ok = await postMarkers(panePost, fileUri[0]);
+                    if (ok) {
+                        await rememberMarkerUri(this.context, pane.uri, fileUri[0]);
+                    } else {
+                        // postMarkers already showed the readable error; tell
+                        // the host the pick failed so its promise settles with
+                        // null instead of leaving the marker action pending.
+                        post({ type: 'markerLoadError', pane: pane.pane });
+                    }
                 }
+            } else if (message.command === 'unloadMarkerFile') {
+                // The marker chip's ✕ clears the overlay inside the viewer
+                // itself and asks the host to forget. Forget the attributed
+                // pane's memory, deleting both the canonical URI key and the
+                // legacy fsPath key so an old entry cannot come back on the
+                // next open.
+                const pane = panes[normalizePaneName(message.pane)];
+                await forgetMarkerUri(this.context, pane.uri);
             }
-            // 'unloadMarkerFile' has nothing to forget here (see above).
         });
 
         try {
@@ -329,4 +420,4 @@ class CompareViewProvider {
     }
 }
 
-module.exports = { CompareViewProvider };
+module.exports = { CompareViewProvider, normalizePaneName, chooseReloadPanes, restorePaneMarker };

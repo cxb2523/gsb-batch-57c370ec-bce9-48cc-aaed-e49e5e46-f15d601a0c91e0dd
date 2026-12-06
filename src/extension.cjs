@@ -11,6 +11,10 @@ const {
     uriFromStored,
     lookupByUri,
     deleteByUri,
+    rememberedMarkerUri,
+    rememberMarkerUri,
+    forgetMarkerUri,
+    updateMarkerMap,
     autoReloadEnabled,
     setAutoReload,
     postDisplayPrefs,
@@ -35,11 +39,9 @@ const { startLiveServer } = require('./live-server.cjs');
 // tiny.
 const LAST_LYP_PATH_KEY = 'GDS-Lens.lastLypPath';
 
-// workspaceState key holding a { layoutUri: markerUri } map. Unlike the
-// global .lyp above, marker databases are remembered *per GDS file* --
-// DRC results are design-specific, so re-applying design A's markers to
-// design B would be noise.
-const MARKER_PATHS_KEY = 'GDS-Lens.markerPathByGds';
+// The per-layout marker map lives in shared.cjs as MARKER_PATHS_KEY and is
+// shared with the comparison view: marker databases are design-specific, so
+// each layout URI remembers its own, with the pre-web fsPath key fallback.
 
 // workspaceState key holding a { layoutUri: [view, ...] } map of saved views --
 // a name, a camera and which layers were on (see the named-views block in
@@ -306,10 +308,11 @@ class GdsEditorProvider {
         target.webview.postMessage({ type: 'goToPoint', x: point.x, y: point.y });
     }
 
+    // Read-modify-write of the per-layout marker map, delegated to the shared
+    // store so the single editor and the comparison view keep identical
+    // URI-key and legacy-fsPath semantics.
     async updateMarkerMap(mutate) {
-        const map = { ...(this.context.workspaceState.get(MARKER_PATHS_KEY) || {}) };
-        mutate(map);
-        await this.context.workspaceState.update(MARKER_PATHS_KEY, map);
+        await updateMarkerMap(this.context, mutate);
     }
 
     // Saved views for one layout (see NAMED_VIEWS_KEY). Read and written whole:
@@ -471,15 +474,18 @@ class GdsEditorProvider {
                 }
 
                 // Re-apply this GDS file's remembered marker database, if any
-                // (per-GDS, unlike the .lyp above). Same ordering guarantee: the
-                // webview parses and holds the markers until geometry arrives.
-                // A live request's own marker database takes its place.
-                const markerMap = this.context.workspaceState.get(MARKER_PATHS_KEY) || {};
-                const savedMarkerUri = uriFromStored(lookupByUri(markerMap, document.uri));
+                // (per-GDS, unlike the .lyp above; the same map the comparison
+                // view uses). Same ordering guarantee: the webview parses and
+                // holds the markers until geometry arrives. A live request's
+                // own marker database takes its place.
+                const savedMarkerUri = rememberedMarkerUri(this.context, document.uri);
                 if (request && request.markers) {
                     await applyLiveMarkers(request.markers);
                 } else if (savedMarkerUri && !(await postMarkers(post, savedMarkerUri))) {
-                    await this.updateMarkerMap((map) => { deleteByUri(map, document.uri); });
+                    // Moved/deleted/over-limit/corrupt: the readable error is
+                    // already shown by postMarkers; drop the stale memory so
+                    // the next open does not retry it.
+                    await forgetMarkerUri(this.context, document.uri);
                 }
                 // This layout's saved views. Sent whether or not there are any --
                 // the viewer's list is whatever arrives here, so an empty one is
@@ -563,15 +569,13 @@ class GdsEditorProvider {
                     };
                     const fileUri = await vscode.window.showOpenDialog(options);
                     if (fileUri && fileUri[0]) {
-                        // Remember per GDS file (see MARKER_PATHS_KEY).
-                        await this.updateMarkerMap((map) => {
-                            deleteByUri(map, document.uri);
-                            map[document.uri.toString()] = fileUri[0].toString();
-                        });
+                        // Remember per GDS file in the shared marker map.
+                        await rememberMarkerUri(this.context, document.uri, fileUri[0]);
                         await postMarkers(post, fileUri[0]);
                     }
                 } else if (message.command === 'unloadMarkerFile') {
-                    await this.updateMarkerMap((map) => { deleteByUri(map, document.uri); });
+                    // Clear the canonical URI key and any legacy fsPath key.
+                    await forgetMarkerUri(this.context, document.uri);
                 }
             });
 

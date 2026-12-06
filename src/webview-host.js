@@ -10,9 +10,11 @@
 // One file for both entry points, the single-layout editor and the comparison
 // view, because a comparison is one viewer holding two layouts rather than two
 // viewers -- so there is still one .lyp, one marker overlay, one pending pick
-// and one set of saved views here. All a comparison adds is that a
-// pane-stamped message names which of the two layouts it is about, which is
-// the `slotOf` line below and nothing else.
+// and one set of saved views here. What a comparison adds is pane stamping:
+// layout messages carry 'left'/'right' and map onto the viewer's two slots via
+// slotOf below, and marker messages carry the same pane so the extension host
+// remembers each side's marker library under that layout's URI and so the
+// marker chip/label stays aligned with the side actually on screen.
 //
 // The interface it implements is documented in the library's
 // src/hosts/browser.js.
@@ -33,6 +35,12 @@
     // An unsolicited one is pushed straight into the viewer instead.
     let pendingLyp = null;
     let pendingMarkers = null;
+    // The pane ('left'/'right') the marker library currently in the single
+    // shared overlay belongs to. The viewer has one marker overlay, so the
+    // last pane-stamped markersLoaded is what is on screen; the chip's ✕
+    // must ask the extension to forget THAT pane's memory. Null in the
+    // single-file editor and until the first pane-stamped marker push.
+    let activeMarkerPane = null;
     let pendingViewName = null;
     let pendingViews = null;
     let pendingDisplay = null;
@@ -70,11 +78,24 @@
         unloadLyp: () => post({ command: "unloadLypFile" }),
 
         pickMarkers: () => new Promise((resolve) => {
+            // Replaces any pick still outstanding: clicking the row twice
+            // should not leave the first promise unresolved forever.
             if (pendingMarkers) pendingMarkers(null);
             pendingMarkers = resolve;
-            post({ command: "loadMarkerFile" });
+            // In the comparison view the one Markers row has no A/B control
+            // of its own, so stamp the side the blend is showing; the
+            // single-editor page has no compare bar and sends no pane.
+            const pane = comparePaneForAction();
+            post(pane ? { command: "loadMarkerFile", pane } : { command: "loadMarkerFile" });
         }),
-        unloadMarkers: () => post({ command: "unloadMarkerFile" }),
+        unloadMarkers: () => {
+            // The ✕ dismisses the marker library currently in the overlay,
+            // which is the last pane-stamped one applied; fall back to the
+            // blend side if no marker push has tagged it yet.
+            const pane = activeMarkerPane || comparePaneForAction();
+            activeMarkerPane = null;
+            post(pane ? { command: "unloadMarkerFile", pane } : { command: "unloadMarkerFile" });
+        },
 
         // The host holds these per layout URI and pushes them on open, so this
         // resolves from whichever 'namedViews' arrives first.
@@ -184,6 +205,34 @@
     // slots, with "a" as the default the single editor lands on.
     const slotOf = (message) => (message.pane === "right" ? "b" : "a");
 
+    // Whether this page is the comparison page: its A/B file bar
+    // (.files with two .file-name[data-pane] rows) exists only in
+    // compare.html. The single-editor page has no such bar, so marker
+    // commands stay unstamped there exactly as before.
+    function isComparePage() {
+        return typeof document !== "undefined" &&
+            typeof document.querySelector === "function" &&
+            !!document.querySelector(".files");
+    }
+
+    // The pane a marker pick/unload should be attributed to. The viewer's
+    // Compare blend is the user's A/B switch: 0 shows only A (left), 1 only
+    // B (right), and the default 0.5 overlays both; a tie goes to A, the
+    // primary/first slot. Reads the blend off the connected viewer surface
+    // (getBlend is part of the host API) and degrades to A when the surface
+    // is unavailable, which keeps the pre-connect and stubbed paths sane.
+    function comparePaneForAction() {
+        if (!isComparePage()) return null;
+        try {
+            if (viewer && typeof viewer.getBlend === "function") {
+                return viewer.getBlend() <= 0.5 ? "left" : "right";
+            }
+        } catch (_err) {
+            // Fall through to the default.
+        }
+        return "left";
+    }
+
     // Which OS's keys to show. Keybindings follow the OS of the machine the
     // window is on, which is the machine this page runs on, so the extension
     // host sends every row's keys for all three and the choice is made here.
@@ -224,11 +273,31 @@
                     () => viewer.setLyp(message.name, message.text)
                 );
                 break;
-            case "markersLoaded":
+            case "markersLoaded": {
+                if (message.pane === "left" || message.pane === "right") {
+                    // Whatever pane this push is about is the marker library
+                    // now in the single overlay (a later push replaces it).
+                    activeMarkerPane = message.pane;
+                }
                 settle(
                     { get: () => pendingMarkers, set: (v) => { pendingMarkers = v; } },
                     { name: message.name, text: message.text },
                     () => viewer.setMarkers(message.name, message.text)
+                );
+                break;
+            }
+            case "markerLoadError":
+                // The extension could not read/decode a picked or restored
+                // marker database. A pick waiting on pendingMarkers is
+                // released with null -- the viewer's pick callback treats
+                // null as "nothing applied" -- rather than hanging the marker
+                // action; an unsolicited failure has no waiter and needs no
+                // viewer call (the extension already showed the error).
+                if (message.pane === activeMarkerPane) activeMarkerPane = null;
+                settle(
+                    { get: () => pendingMarkers, set: (v) => { pendingMarkers = v; } },
+                    null,
+                    () => {}
                 );
                 break;
             case "namedViews":

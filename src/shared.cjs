@@ -112,6 +112,51 @@ function deleteByUri(map, uri) {
     if (uri.scheme === 'file') delete map[uri.fsPath];
 }
 
+// workspaceState key holding a { layoutUri: markerUri } map. The single-file
+// editor has always remembered a marker database per GDS/OASIS file this way
+// (DRC results are design-specific), and the comparison view reuses the SAME
+// map: a marker loaded for layout A in either kind of view is the same memory,
+// and reopening a pair restores each side from its own entry. Entries written
+// before the web port are keyed by fsPath, which lookupByUri/deleteByUri
+// read and clear alongside the canonical uri.toString() key.
+const MARKER_PATHS_KEY = 'GDS-Lens.markerPathByGds';
+
+function getMarkerMap(context) {
+    return { ...(context.workspaceState.get(MARKER_PATHS_KEY) || {}) };
+}
+
+// Read-modify-write of the whole map, the one shape every caller uses so the
+// legacy-key handling stays in a single place.
+async function updateMarkerMap(context, mutate) {
+    const map = getMarkerMap(context);
+    mutate(map);
+    await context.workspaceState.update(MARKER_PATHS_KEY, map);
+}
+
+// The marker location remembered for one layout, as a URI, or null when there
+// is no entry (including a stored value that is not a usable string). The
+// legacy fsPath fallback is exactly lookupByUri's.
+function rememberedMarkerUri(context, layoutUri) {
+    const map = context.workspaceState.get(MARKER_PATHS_KEY) || {};
+    return uriFromStored(lookupByUri(map, layoutUri));
+}
+
+// Remember `markerUri` for `layoutUri`. Both keys are cleared first so a
+// layout that had a pre-port fsPath entry (or a canonical one from an earlier
+// pick) ends with exactly one location.
+async function rememberMarkerUri(context, layoutUri, markerUri) {
+    await updateMarkerMap(context, (map) => {
+        deleteByUri(map, layoutUri);
+        map[layoutUri.toString()] = markerUri.toString();
+    });
+}
+
+// Forget every key (canonical URI and, for file: URIs, the legacy fsPath) for
+// one layout -- the extension-host half of the marker chip's ✕.
+async function forgetMarkerUri(context, layoutUri) {
+    await updateMarkerMap(context, (map) => { deleteByUri(map, layoutUri); });
+}
+
 function autoReloadEnabled() {
     return vscode.workspace.getConfiguration('GDS-Lens').get('autoReload', false);
 }
@@ -174,19 +219,23 @@ async function postLyp(post, uri) {
 // marker-parsers.js). Gzipped databases are expanded here: full-chip results
 // run to hundreds of MB and are routinely stored compressed, and the marker
 // text crosses to the webview as a string, so this is the last place that can
-// deal in bytes. Returns false if unreadable so callers can drop a stale
-// remembered location. `raw` is the file's bytes when the caller already has
-// them: the live server reads a marker database before it replies, because
-// the script that sent it may delete the file as soon as the reply arrives.
-async function postMarkers(post, uri, raw) {
+// deal in bytes. Returns false (without throwing) if unreadable or over the
+// cap so callers can drop a stale remembered location, and every failure
+// branch raises a readable error -- a restored memory pointing at a deleted
+// or moved file would otherwise fail silently. `raw` is the file's bytes when
+// the caller already has them: the live server reads a marker database before
+// it replies, because the script that sent it may delete the file as soon as
+// the reply arrives. `maxBytes` is the cap; it defaults to MAX_MARKER_BYTES
+// and is overridden only by tests exercising the size path with a small cap.
+async function postMarkers(post, uri, raw, maxBytes = MAX_MARKER_BYTES) {
     try {
         if (!raw) raw = await vscode.workspace.fs.readFile(uri);
-        const decoded = await decodeLayoutBytes(raw, MAX_MARKER_BYTES);
+        const decoded = await decodeLayoutBytes(raw, maxBytes);
         if (!decoded.ok) {
             logger.appendLine('>>> Could not decompress marker file at ' + uri.toString() + ': ' + decoded.detail);
             vscode.window.showErrorMessage(
                 decoded.reason === 'too-large'
-                    ? `${baseName(uri)} expands past the ${formatBytes(MAX_MARKER_BYTES)} marker limit.`
+                    ? `${baseName(uri)} expands past the ${formatBytes(decoded.limit || maxBytes)} marker limit.`
                     : `Could not decompress ${baseName(uri)} — the file looks gzipped but is corrupt.`
             );
             return false;
@@ -199,6 +248,8 @@ async function postMarkers(post, uri, raw) {
         return true;
     } catch (err) {
         logger.appendLine('>>> Could not read marker file at ' + uri.toString() + ': ' + err.message);
+        vscode.window.showErrorMessage(
+            `GDS Lens: could not read marker database ${baseName(uri)}: ${err.message}`);
         return false;
     }
 }
@@ -781,6 +832,12 @@ module.exports = {
     uriFromStored,
     lookupByUri,
     deleteByUri,
+    MARKER_PATHS_KEY,
+    getMarkerMap,
+    updateMarkerMap,
+    rememberedMarkerUri,
+    rememberMarkerUri,
+    forgetMarkerUri,
     autoReloadEnabled,
     setAutoReload,
     postDisplayPrefs,

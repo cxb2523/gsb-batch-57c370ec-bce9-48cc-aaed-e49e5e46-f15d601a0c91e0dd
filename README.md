@@ -203,8 +203,23 @@ a row. The hierarchy browser roots both cell trees, and cell and label search
 covers both, with the same marks on the results.
 
 Everything else is single: one camera, one set of rulers, one `.lyp`, one
-marker database. The reload banner names whichever file changed on disk, and
-reloading clears rulers, as it does for a single layout.
+marker overlay. The reload banner names whichever file changed on disk, and
+reloading re-reads only the side that changed (with the camera and layer
+visibility kept, as for a single layout); reloading clears rulers, as it does
+for a single layout.
+
+The marker database itself is one shared overlay, but the file it came from is
+remembered per layout -- the same per-URI memory the single-layout editor
+uses, including entries written by older versions that keyed the map by
+filesystem path. A marker loaded while comparing is attributed to the A or B
+side the blend is showing, stored under that layout's URI, and restored
+automatically the next time the same pair is opened; a webview reload
+re-sends both layouts, the shared `.lyp`, the display preferences and each
+side's remembered markers (only the ones that still exist and read). Clicking
+✕ on the marker chip unloads the overlay and forgets that side's entry,
+clearing both the URI and legacy path keys. A remembered marker that has been
+deleted, moved or grown past the marker size limit is reported and its memory
+is dropped instead of leaving the panel waiting.
 
 ### Live preview from Python
 
