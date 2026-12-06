@@ -54,6 +54,19 @@ export class Frustum {
     this.transform(camera.transform);
   }
 
+  /**
+   * Rebuilds the frustum from the current camera state.
+   *
+   * The projection parameters (fov/aspect/near/far) are baked into
+   * `cornersLocal` by `initFromCamera`, so they have to be recomputed whenever
+   * the camera changes and not only once on the first frame. Keeping this in a
+   * single method makes it explicit that the frustum is refreshed per frame.
+   */
+  update(camera: Camera) {
+    this.initFromCamera(camera);
+    this.transform(camera.transform);
+  }
+
   transform(transform: mat4) {
     // Update origin
     vec3.set(this._origin, transform[12], transform[13], transform[14]);
