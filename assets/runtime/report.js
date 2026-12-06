@@ -606,6 +606,17 @@
       return [x * scale, y * scale, z * scale];
     }
 
+    // Unbarred dependency-cloud arm centerline. The cloud disc's log spiral
+    // starts at 20% of its radius, the same floor the radial draw uses; the
+    // placement below samples this law and the package-arm structure tests
+    // measure against this exact function rather than a hand-copied proxy.
+    function dependencySpiralArmTheta(cloud, arm, radial, radius) {
+      const armCount = Math.max(2, cloud.armCount);
+      const originRadial = radius * .2;
+      return cloud.phase + arm * Math.PI * 2 / armCount +
+        Math.log(Math.max(radial, originRadial) / originRadial) / armTanPitch(cloud.winding);
+    }
+
     function dependencyCloudOffset(seed, cloud, radius) {
       if (cloud.compact || cloud.family === MORPHOLOGY_FAMILY.elliptical) {
         const distance = radius * (cloud.compact ? .72 : .94) * Math.pow(unit(seed, 18), 1.45);
@@ -675,8 +686,7 @@
         return boundedDependencyOffset(Math.cos(theta) * armRadial, vertical, Math.sin(theta) * armRadial, radius);
       }
       const theta = inArm && !barred && !bulge
-        ? cloud.phase + arm * Math.PI * 2 / armCount +
-          Math.log(Math.max(radial, radius * .2) / (radius * .2)) / armTanPitch(cloud.winding) + normal(seed, 23) * .17
+        ? dependencySpiralArmTheta(cloud, arm, radial, radius) + normal(seed, 23) * .17
         : cloud.phase + unit(seed, 23) * Math.PI * 2;
       const x = Math.cos(theta) * radial;
       const z = Math.sin(theta) * radial;

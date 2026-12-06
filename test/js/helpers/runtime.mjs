@@ -25,6 +25,7 @@ const EXPORTS = `;return ({
   decodeMorphology, fallbackMorphology, morphology, packageMorphologies,
   layoutMetricsForCoreCount, normalizedSignals, weightedSignal, explorerExposureForZoom,
   corePosition, testPosition, dependencyCloudOffset, dependencyPosition,
+  dependencySpiralArmTheta, barredArmTheta, ARM_RECIPE,
   systemMembers, systemAggregates, dependencyAnchor, systemAnchors, packageAnchors,
   decodePackageMorphology, dependencyOrientation, orientDependencyOffset, packageOrientations,
   dependencySpinTurns, dependencySpunPosition, packageSpinRates,
