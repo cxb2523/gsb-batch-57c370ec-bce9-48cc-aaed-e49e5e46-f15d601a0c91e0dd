@@ -301,8 +301,12 @@ export interface GuideDispatchInputs<TTexture = GPUTexture> {
     /**
      * Optional GPU reset signal, as {@link DispatchInputs.resetTexture}. On a
      * split frame pass it here: the disocclusion guide is written in this
-     * stage, and the late stage reuses it unless `dispatchUpscale()` is given
-     * its own.
+     * stage, and the late stage inherits this exact texture unless
+     * `dispatchUpscale()` is explicitly given its own `resetTexture`, which
+     * then overrides it. When neither stage supplies one, a zero placeholder
+     * is bound and no reset occurs. The same rule applies to the CPU
+     * {@link reset} flag: it is independent of the texture (either one resets),
+     * and a flag set on either stage applies to the whole frame.
      */
     resetTexture?: TTexture;
     /** Seconds since the previous frame. */

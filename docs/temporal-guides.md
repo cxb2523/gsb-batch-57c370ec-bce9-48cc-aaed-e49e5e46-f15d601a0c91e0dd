@@ -164,6 +164,13 @@ upscaler.dispatchUpscale({ color: beautyColor, deltaTime }, camera); // + reacti
   `dispatchUpscale()` without a preceding `dispatchGuides()` throws too.
 - Frame-end bookkeeping (ping-pong flips, the history reset) happens once per frame: in
   `dispatch()`, in `dispatchUpscale()`, or, on the `guides` path, in `dispatchGuides()`.
+- **Reset signal continuity.** Pass a camera-cut `resetTexture` (or the CPU `reset` flag) to
+  `dispatchGuides()` and the late stage honors it without you repeating it: the geometry stage
+  captures the texture and `dispatchUpscale()` inherits it. An explicit `resetTexture` on the
+  late call overrides the geometry stage's; when neither call supplies one, a zero placeholder
+  is bound and the frame does not reset. The CPU flag and the GPU texture are independent —
+  either one resets — and a flag set on either stage applies to the whole frame, so the
+  precedence is identical to the all-in-one `dispatch()`.
 - `upscaler.gpuTimings` reports both submits together: the early stage's timings are held
   until `dispatchUpscale()`'s submit reads back, so the map never shows half a frame.
 

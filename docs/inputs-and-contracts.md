@@ -332,9 +332,13 @@ what differs is when the verdict exists (see the TSL caveat below):
   placeholder is bound and the output is byte-identical to not having the input.
   Available on `dispatch()` / `dispatchGuides()`, `UpscalePass.setResetSignal()`,
   and the `resetTexture` option of the `upscale()` and `temporalGuides()` nodes. On a
-  split frame, pass it to `dispatchGuides()`: the late stage reuses it. Like every
-  input, the texture needs a GPU allocation before its first dispatch (render to it,
-  or `renderer.initTexture()`), or the dispatch throws.
+  split frame, pass it to `dispatchGuides()` and `dispatchUpscale()` inherits it; an
+  explicit `resetTexture` on the late call overrides the geometry stage's, and when
+  neither call supplies one the zero placeholder binds (no reset). The CPU `reset` flag
+  is independent of the texture — either one resets — and a flag on either stage applies
+  to the whole frame, matching the all-in-one `dispatch()`. Like every input, the texture
+  needs a GPU allocation before its first dispatch (render to it, or
+  `renderer.initTexture()`), or the dispatch throws.
 
 **The verdict must be written this frame, from this frame's depth.** A detector that
 runs on last frame's inputs resets one frame late: the cut frame blends one ghost

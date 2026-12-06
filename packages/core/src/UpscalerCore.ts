@@ -356,8 +356,12 @@ export class UpscalerCore<THandle = GPUTexture> {
     // scattered into while the depth clip empties the other for next frame.
     private _reconstructedDepth: [GPUBuffer, GPUBuffer] | null = null;
     private _scatterIndex = 0;
-    // This frame's GPU reset signal (DispatchInputs.resetTexture), set by the
-    // guides stage so a split frame's late stage sees it too.
+    // This frame's GPU reset signal (resetTexture), the single source the late
+    // exposure stage binds. A split frame resolves it once in the guides stage
+    // (see _captureFrameResetSignal): the late stage inherits that texture
+    // unless it is explicitly handed its own, and a frame with no signal on
+    // either stage leaves this null so the zero dummy binds ("no reset").
+    // Cleared at every frame end; null between frames.
     private _frameResetSignal: GPUTexture | null = null;
     private _dilatedMotion: GPUTexture | null = null;
     private _masks: GPUTexture | null = null;
@@ -896,6 +900,38 @@ export class UpscalerCore<THandle = GPUTexture> {
         this._frameUndispatched = false;
     }
 
+    //* Reset Signal Resolution
+    //
+    // A frame resets when EITHER the CPU `reset` flag is set OR a GPU
+    // `resetTexture` reads red > 0.5; the two never override each other, so
+    // their precedence is identical on the monolithic and split paths. The CPU
+    // flag is folded into the constants (FLAG_RESET, read by every pass); the
+    // GPU texture is bound where a texture is needed — depth clip in the guides
+    // stage, the exposure pass in the late stage (its verdict is published in
+    // the exposure texel's .a for shading change and accumulate).
+
+    // Guides stage: freeze this frame's GPU signal for the late stage. The
+    // monolithic dispatch's guides stage and dispatchGuides() both run this, so
+    // the resolution rule is shared: the guides-stage signal is the frame's
+    // default; an explicit late-stage signal (resolved in _lateResetSignal)
+    // overrides it, and `undefined`/absent on both leaves the zero dummy bound.
+    private _captureFrameResetSignal(inputs: GuideDispatchInputs): void {
+        this._frameResetSignal = inputs.resetTexture ?? null;
+    }
+
+    // Late stage: an explicit resetTexture on this call wins; otherwise the
+    // guides stage's captured signal carries; with neither, null makes the
+    // exposure pass bind the zero dummy ("no reset").
+    private _lateResetSignal(inputs: DispatchInputs): GPUTexture | null {
+        return inputs.resetTexture ?? this._frameResetSignal;
+    }
+
+    // The texture view a reset-consuming pass binds: the resolved signal, else
+    // the zero dummy whose red channel reads 0 (never a reset).
+    private _resetSignalView(signal: GPUTexture | null): GPUTextureView {
+        return (signal ?? this._reactiveDummy!).createView();
+    }
+
     //* Frame Lifecycle
 
     /**
@@ -1267,10 +1303,10 @@ export class UpscalerCore<THandle = GPUTexture> {
         const depthCur = this._dilatedDepth![this._depthIndex];
         const depthPrev = this._dilatedDepth![1 - this._depthIndex];
         this._latestDepthWrite = this._depthIndex;
-        // The frame's GPU reset signal, kept for the late stage: a split frame
-        // passes it to dispatchGuides(), and the late stage's exposure pass
-        // folds it into the exposure texel's .a for every pass after it.
-        this._frameResetSignal = inputs.resetTexture ?? null;
+        // Freeze this frame's GPU signal for the late stage before any early
+        // return: the cross-frame identity skips the depth clip but a split
+        // frame's exposure pass still must inherit the signal.
+        this._captureFrameResetSignal(inputs);
         const w = this._renderWidth;
         const h = this._renderHeight;
 
@@ -1314,7 +1350,7 @@ export class UpscalerCore<THandle = GPUTexture> {
             { buffer: scatterBuffer },
             this._masks!.createView(),
             { buffer: nextScatterBuffer },
-            (this._frameResetSignal ?? this._reactiveDummy!).createView(),
+            this._resetSignalView(this._frameResetSignal),
         ]);
         const depthClipPass = encoder.beginComputePass({
             label: 'upscale-depth-clip',
@@ -1434,10 +1470,11 @@ export class UpscalerCore<THandle = GPUTexture> {
         const hostPreExposureView = inputs.preExposureTexture
             ? inputs.preExposureTexture.createView()
             : this._reactiveDummy!.createView();
-        // GPU reset signal — this call's, else the guides stage's; the zero
-        // dummy reads as "no reset". Every metering form binds it: the shared
-        // epilogue folds it into the exposure texel's .a.
-        const resetSignalView = (inputs.resetTexture ?? this._frameResetSignal ?? this._reactiveDummy!).createView();
+        // GPU reset signal — an explicit texture on this late call overrides
+        // the guides stage's; otherwise that captured signal carries; with
+        // neither, the zero dummy reads "no reset". Every metering form binds
+        // it: the shared epilogue folds it into the exposure texel's .a.
+        const resetSignalView = this._resetSignalView(this._lateResetSignal(inputs));
         const exposurePass = encoder.beginComputePass({
             label: 'upscale-exposure',
             timestampWrites: this._timer?.passDescriptor('exposure'),
@@ -1677,6 +1714,12 @@ export class UpscalerCore<THandle = GPUTexture> {
         // The input-space flag only matters to the final output pass (blit
         // or RCAS) — earlier passes ignore it, so it is staged once here.
         let flags = this._baseFlags(camera);
+        // The CPU `reset` flag is independent of the GPU resetTexture: either
+        // one resets, so there is no precedence between them (the shaders OR
+        // FLAG_RESET with the texture's verdict). On a split frame a flag seen
+        // by either stage latches _pendingReset, which _baseFlags carries into
+        // every later stage of the same frame — the late stage inherits a flag
+        // passed only to dispatchGuides() exactly as it inherits its signal.
         if (inputs.reset) {
             this._pendingReset = true;
             flags |= FLAG_RESET;

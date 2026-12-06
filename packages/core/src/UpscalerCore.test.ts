@@ -475,6 +475,243 @@ describe('UpscalerCore without an engine', () => {
         });
     });
 
+    //* Split-frame reset signal (issue #102) — the GPU resetTexture handed to
+    //* the geometry stage must reach the late accumulation/exposure stage too.
+    //* Rules: the guides-stage signal is inherited unless the late stage
+    //* explicitly supplies its own; neither stage => the zero dummy (no reset);
+    //* the CPU `reset` boolean independently sets FLAG_RESET on every path.
+    describe('reset signal across the split frame', () => {
+        const camera = { near: 0.1, far: 100, perspective: true };
+
+        // A mock device like the shared one, except every texture view records
+        // its source texture's label in `owners`, so a bound view can be traced
+        // back to the input/internal texture it came from.
+        function trackedDevice() {
+            const writes: Uint32Array[] = [];
+            const owners = new Map<object, string>();
+            const resource = (descriptor: { size?: number; label?: string } = {}) => ({
+                label: descriptor.label,
+                width: 16,
+                height: 16,
+                sampleCount: 1,
+                format: 'rgba16float',
+                getBindGroupLayout: () => ({}),
+                createView: () => {
+                    const view = {};
+                    owners.set(view, descriptor.label ?? '<no-label>');
+                    return view;
+                },
+                getMappedRange: () => new ArrayBuffer(descriptor.size ?? 4),
+                unmap: () => {},
+                destroy: vi.fn(),
+            });
+            const encoder = {
+                beginComputePass: (descriptor: { label?: string } = {}) => ({
+                    label: descriptor.label,
+                    setPipeline() {}, setBindGroup() {}, end() {},
+                    dispatchWorkgroups() {},
+                }),
+                finish: () => ({}),
+            };
+            const device = {
+                lost: new Promise<GPUDeviceLostInfo>(() => {}),
+                features: new Set<string>(),
+                limits: { maxComputeInvocationsPerWorkgroup: 256, maxComputeWorkgroupSizeX: 256, maxBindGroups: 4 },
+                pushErrorScope: vi.fn(),
+                popErrorScope: vi.fn(async (): Promise<GPUError | null> => null),
+                createBindGroupLayout: resource,
+                createPipelineLayout: resource,
+                createComputePipeline: vi.fn(resource),
+                queue: {
+                    writeBuffer: vi.fn((_buffer: unknown, _offset: number, data: ArrayBuffer) => {
+                        writes.push(new Uint32Array(data.slice(0)));
+                    }),
+                    writeTexture: vi.fn(),
+                    submit: vi.fn(),
+                },
+                createShaderModule: resource,
+                createComputePipelineAsync: vi.fn(async (descriptor: { label?: string } = {}) => resource(descriptor)),
+                createSampler: resource,
+                createBuffer: resource,
+                createTexture: vi.fn(resource),
+                createBindGroup: vi.fn(resource),
+                createCommandEncoder: vi.fn(() => encoder),
+            };
+            return {
+                device, writes, owners,
+                gpu: (label: string) => resource({ label }) as unknown as GPUTexture,
+            };
+        }
+
+        // The label of the texture bound at `binding` of the most recent bind
+        // group labelled `groupLabel` (matched by binding number — entries are
+        // sparse, so array index is not the binding).
+        function boundLabel(
+            device: ReturnType<typeof trackedDevice>['device'],
+            owners: Map<object, string>,
+            groupLabel: string,
+            binding: number,
+        ): string {
+            const groups = device.createBindGroup.mock.calls.map(([d]) => d as {
+                label: string; entries: Array<{ binding: number; resource: object }>;
+            });
+            for (let i = groups.length - 1; i >= 0; i--) {
+                const entry = groups[i].entries.find((e) => e.binding === binding);
+                if (groups[i].label === groupLabel && entry) return owners.get(entry.resource) ?? '<unknown-view>';
+            }
+            return '<no-bind-group>';
+        }
+
+        // Depth clip binds the reset texture at binding 6; the exposure pass at
+        // binding 7 (the every-texel metering labels that group ...-1).
+        const depthClipReset = (d: ReturnType<typeof trackedDevice>['device'], o: Map<object, string>) =>
+            boundLabel(d, o, 'upscale-depth-clip', 6);
+        const exposureReset = (d: ReturnType<typeof trackedDevice>['device'], o: Map<object, string>) => {
+            const taps = boundLabel(d, o, 'upscale-exposure', 7);
+            return taps === '<no-bind-group>' ? boundLabel(d, o, 'upscale-exposure-every-texel-1', 7) : taps;
+        };
+
+        async function temporal() {
+            const mock = trackedDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({ displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2 });
+            await core.prepare();
+            const inputs = {
+                color: mock.gpu('color'), depth: mock.gpu('depth'), velocity: mock.gpu('velocity'),
+            };
+            return { ...mock, core, inputs, gpu: mock.gpu };
+        }
+
+        it('inherits the guides-stage resetTexture into the late stage', async () => {
+            const { core, device, owners, inputs, writes, gpu } = await temporal();
+            const geoReset = gpu('geo-reset');
+            // First frame clears the automatic configure() reset.
+            core.dispatch(inputs, camera);
+            device.createBindGroup.mockClear();
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity, resetTexture: geoReset }, camera);
+            core.dispatchUpscale({ color: inputs.color }, camera);
+            expect(depthClipReset(device, owners)).toBe('geo-reset');
+            expect(exposureReset(device, owners)).toBe('geo-reset');
+            // No CPU flag: only the GPU texture carries the reset this frame.
+            expect(lastFlags(writes) & FLAG_RESET).toBe(0);
+        });
+
+        it('lets an explicit late-stage resetTexture override the guides-stage one', async () => {
+            const { core, device, owners, inputs, gpu } = await temporal();
+            const geoReset = gpu('geo-reset');
+            const lateReset = gpu('late-reset');
+            core.dispatch(inputs, camera);
+            device.createBindGroup.mockClear();
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity, resetTexture: geoReset }, camera);
+            core.dispatchUpscale({ color: inputs.color, resetTexture: lateReset }, camera);
+            // Geometry keeps its own signal; the late exposure stage switches.
+            expect(depthClipReset(device, owners)).toBe('geo-reset');
+            expect(exposureReset(device, owners)).toBe('late-reset');
+        });
+
+        it('binds the zero dummy (no reset) when neither stage supplies a signal', async () => {
+            const { core, device, owners, inputs } = await temporal();
+            core.dispatch(inputs, camera);
+            device.createBindGroup.mockClear();
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity }, camera);
+            core.dispatchUpscale({ color: inputs.color }, camera);
+            expect(depthClipReset(device, owners)).toBe('upscale-reactive-dummy');
+            expect(exposureReset(device, owners)).toBe('upscale-reactive-dummy');
+        });
+
+        it('still resets history through the CPU reset boolean on a single dispatch', async () => {
+            const { core, device, owners, inputs, writes } = await temporal();
+            core.dispatch(inputs, camera);
+            device.createBindGroup.mockClear();
+            core.beginFrame();
+            core.dispatch({ ...inputs, reset: true }, camera);
+            expect(lastFlags(writes) & FLAG_RESET).toBe(FLAG_RESET);
+            // No GPU texture: the dummy binds while the flag carries the reset.
+            expect(exposureReset(device, owners)).toBe('upscale-reactive-dummy');
+        });
+
+        it('carries a guides-stage CPU reset boolean into the late stage', async () => {
+            const { core, writes, inputs } = await temporal();
+            core.dispatch(inputs, camera);
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity, reset: true }, camera);
+            core.dispatchUpscale({ color: inputs.color }, camera);
+            // Both stage constants of the split frame carry FLAG_RESET.
+            const early = writes[writes.length - 2][20];
+            const late = writes[writes.length - 1][20];
+            expect(early & FLAG_RESET).toBe(FLAG_RESET);
+            expect(late & FLAG_RESET).toBe(FLAG_RESET);
+        });
+
+        it('resolves the signal identically on the monolithic and split paths', async () => {
+            const monolithic = await temporal();
+            const split = await temporal();
+            // Same-named signal on each device; the assertions compare labels.
+            const monoSignal = monolithic.gpu('cut-flag');
+            const splitSignal = split.gpu('cut-flag');
+
+            monolithic.core.dispatch(monolithic.inputs, camera);
+            monolithic.device.createBindGroup.mockClear();
+            monolithic.core.beginFrame();
+            monolithic.core.dispatch({ ...monolithic.inputs, resetTexture: monoSignal }, camera);
+
+            split.core.dispatch(split.inputs, camera);
+            split.device.createBindGroup.mockClear();
+            split.core.beginFrame();
+            split.core.dispatchGuides(
+                { depth: split.inputs.depth, velocity: split.inputs.velocity, resetTexture: splitSignal }, camera,
+            );
+            split.core.dispatchUpscale({ color: split.inputs.color }, camera);
+
+            expect(depthClipReset(monolithic.device, monolithic.owners))
+                .toBe(depthClipReset(split.device, split.owners));
+            expect(exposureReset(monolithic.device, monolithic.owners))
+                .toBe(exposureReset(split.device, split.owners));
+        });
+
+        it('does not leak one frame’s signal into the next signal-less frame', async () => {
+            const { core, device, owners, inputs, gpu } = await temporal();
+            const geoReset = gpu('geo-reset');
+            core.dispatch(inputs, camera);
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity, resetTexture: geoReset }, camera);
+            core.dispatchUpscale({ color: inputs.color }, camera);
+            expect(exposureReset(device, owners)).toBe('geo-reset');
+            // Next frame passes nothing on either stage.
+            device.createBindGroup.mockClear();
+            core.beginFrame();
+            core.dispatchGuides({ depth: inputs.depth, velocity: inputs.velocity }, camera);
+            core.dispatchUpscale({ color: inputs.color }, camera);
+            expect(depthClipReset(device, owners)).toBe('upscale-reactive-dummy');
+            expect(exposureReset(device, owners)).toBe('upscale-reactive-dummy');
+        });
+
+        it('binds the signal and clears it at frame end on the guides-only path', async () => {
+            const mock = trackedDevice();
+            const core = new UpscalerCore({ device: mock.device as unknown as GPUDevice });
+            core.configure({
+                displayWidth: 64, displayHeight: 32, customUpscaleRatio: 2, path: 'guides',
+            });
+            await core.prepare();
+            const depth = mock.gpu('depth');
+            const velocity = mock.gpu('velocity');
+            const cut = mock.gpu('cut-flag');
+
+            core.dispatchGuides({ depth, velocity, resetTexture: cut }, camera);
+            expect(depthClipReset(mock.device, mock.owners)).toBe('cut-flag');
+            expect(core.guidesPending).toBe(false); // guides-only: no split frame stays open
+
+            // The next guides-only frame with no signal falls back to the dummy,
+            // proving the frame-end cleared the captured signal.
+            mock.device.createBindGroup.mockClear();
+            core.dispatchGuides({ depth, velocity }, camera);
+            expect(depthClipReset(mock.device, mock.owners)).toBe('upscale-reactive-dummy');
+        });
+    });
+
     it('advances jitter only on the temporal path with jitter on', async () => {
         const { device } = mockDevice();
         const core = new UpscalerCore({ device: device as unknown as GPUDevice });
