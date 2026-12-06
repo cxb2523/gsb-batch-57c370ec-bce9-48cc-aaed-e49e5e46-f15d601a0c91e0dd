@@ -13,6 +13,7 @@ const UNIFORMS = {
     pressure: ['uPressure', 'uDivergence', 'uTexelSize'],
     gradient: ['uPressure', 'uVelocity', 'uTexelSize'],
     display: ['uDisplayTexture'],
+    copy: ['uSourceTexture'],
 };
 
 /**
@@ -120,10 +121,11 @@ function createFullScreenQuad(gl) {
  * @param {number} internalFormat
  * @param {number} format
  * @param {number} type
+ * @param {Object} [resources] - Optional resource manager for leak accounting
  * @returns {{texture: WebGLTexture, framebuffer: WebGLFramebuffer}}
  */
-function createFramebuffer(gl, width, height, internalFormat, format, type) {
-    const texture = gl.createTexture();
+function createFramebuffer(gl, width, height, internalFormat, format, type, resources) {
+    const texture = resources ? resources.trackTexture(gl.createTexture()) : gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -131,7 +133,9 @@ function createFramebuffer(gl, width, height, internalFormat, format, type) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, null);
 
-    const framebuffer = gl.createFramebuffer();
+    const framebuffer = resources
+        ? resources.trackFramebuffer(gl.createFramebuffer())
+        : gl.createFramebuffer();
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
 
@@ -154,11 +158,12 @@ function createFramebuffer(gl, width, height, internalFormat, format, type) {
  * @param {number} internalFormat
  * @param {number} format
  * @param {number} type
+ * @param {Object} [resources] - Optional resource manager for leak accounting
  * @returns {{read: Object, write: Object, swap: Function}}
  */
-function createPingPongFramebuffers(gl, width, height, internalFormat, format, type) {
-    const fboA = createFramebuffer(gl, width, height, internalFormat, format, type);
-    const fboB = createFramebuffer(gl, width, height, internalFormat, format, type);
+function createPingPongFramebuffers(gl, width, height, internalFormat, format, type, resources) {
+    const fboA = createFramebuffer(gl, width, height, internalFormat, format, type, resources);
+    const fboB = createFramebuffer(gl, width, height, internalFormat, format, type, resources);
 
     return {
         read: fboA,
@@ -166,6 +171,85 @@ function createPingPongFramebuffers(gl, width, height, internalFormat, format, t
         swap: function () {
             [this.read, this.write] = [this.write, this.read];
         },
+    };
+}
+
+/**
+ * Resource accounting used to verify that every resize releases the GPU
+ * resources it replaces. Counters are exposed on window.__fluidDebug so an
+ * automated test can assert that live counts stay flat across resizes.
+ * @param {WebGL2RenderingContext} gl
+ * @returns {{trackTexture: Function, trackFramebuffer: Function, destroyTexture: Function, destroyFramebuffer: Function, destroyFbo: Function, destroyPingPong: Function, stats: Object}}
+ */
+function createResourceManager(gl) {
+    const stats = {
+        texturesCreated: 0,
+        texturesDeleted: 0,
+        framebuffersCreated: 0,
+        framebuffersDeleted: 0,
+        resizes: 0,
+    };
+
+    function trackTexture(texture) {
+        stats.texturesCreated += 1;
+        return texture;
+    }
+
+    function trackFramebuffer(framebuffer) {
+        stats.framebuffersCreated += 1;
+        return framebuffer;
+    }
+
+    function destroyTexture(texture) {
+        if (texture === null || texture === undefined) {
+            return;
+        }
+        gl.deleteTexture(texture);
+        stats.texturesDeleted += 1;
+        console.debug('[fluid] deleteTexture', stats.texturesDeleted);
+    }
+
+    function destroyFramebuffer(framebuffer) {
+        if (framebuffer === null || framebuffer === undefined) {
+            return;
+        }
+        gl.deleteFramebuffer(framebuffer);
+        stats.framebuffersDeleted += 1;
+        console.debug('[fluid] deleteFramebuffer', stats.framebuffersDeleted);
+    }
+
+    /**
+     * Releases both the texture and framebuffer of a single off-screen target.
+     * @param {{texture: WebGLTexture, framebuffer: WebGLFramebuffer}} fbo
+     */
+    function destroyFbo(fbo) {
+        if (!fbo) {
+            return;
+        }
+        destroyFramebuffer(fbo.framebuffer);
+        destroyTexture(fbo.texture);
+    }
+
+    /**
+     * Releases both sides of a ping-pong pair (4 GL objects total).
+     * @param {{read: Object, write: Object}} pair
+     */
+    function destroyPingPong(pair) {
+        if (!pair) {
+            return;
+        }
+        destroyFbo(pair.read);
+        destroyFbo(pair.write);
+    }
+
+    return {
+        trackTexture,
+        trackFramebuffer,
+        destroyTexture,
+        destroyFramebuffer,
+        destroyFbo,
+        destroyPingPong,
+        stats,
     };
 }
 
@@ -230,6 +314,7 @@ async function main() {
             pressureSource,
             gradientSource,
             displaySource,
+            copySource,
         ] = await Promise.all([
             loadShader('src/shaders/basic.vert.glsl'),
             loadShader('src/shaders/advection.frag.glsl'),
@@ -238,6 +323,7 @@ async function main() {
             loadShader('src/shaders/pressure.frag.glsl'),
             loadShader('src/shaders/gradient.frag.glsl'),
             loadShader('src/shaders/display.frag.glsl'),
+            loadShader('src/shaders/copy.frag.glsl'),
         ]);
 
         // --- Create Programs ---
@@ -247,26 +333,79 @@ async function main() {
         const pressureProgram = createProgram(gl, vertexSource, pressureSource);
         const gradientProgram = createProgram(gl, vertexSource, gradientSource);
         const displayProgram = createProgram(gl, vertexSource, displaySource);
+        const copyProgram = createProgram(gl, vertexSource, copySource);
 
         // --- Create Geometry ---
         const quadVAO = createFullScreenQuad(gl);
 
-        // --- Create Framebuffers ---
-        let simWidth, simHeight, dyeWidth, dyeHeight;
-        let velocityFboPair, dyeFboPair, divergenceFbo, pressureFboPair;
+        // --- Resource accounting (leak verification) ---
+        const resources = createResourceManager(gl);
+        // Expose counters and a field snapshot for automated/headless
+        // acceptance tests. snapshotFields() reads the live FBO textures
+        // synchronously and returns RGB channel sums so tests can assert that
+        // resampled fields carry content and reset fields are explicitly zero.
+        window.__fluidDebug = {
+            _paused: false,
+            setPaused(value) {
+                this._paused = Boolean(value);
+            },
+            get stats() {
+                return { ...resources.stats };
+            },
+            snapshotFields() {
+                // Sample several regions (corners + center) so spatially
+                // localized fields (e.g. a centered dye splat) are observed.
+                const readRgb = (fbo) => {
+                    const patch = Math.min(32, fbo.width, fbo.height);
+                    const regions = [
+                        [0, 0],
+                        [Math.max(0, Math.floor(fbo.width / 2 - patch / 2)), Math.max(0, Math.floor(fbo.height / 2 - patch / 2))],
+                        [Math.max(0, fbo.width - patch), Math.max(0, fbo.height - patch)],
+                    ];
+                    let rgbSum = 0;
+                    let rgbMax = 0;
+                    let glError = 0;
+                    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.framebuffer);
+                    for (const [x, y] of regions) {
+                        const px = new Float32Array(patch * patch * 4);
+                        gl.readPixels(x, y, patch, patch, gl.RGBA, gl.FLOAT, px);
+                        glError = glError || gl.getError();
+                        for (let i = 0; i < px.length; i += 4) {
+                            for (let ch = 0; ch < 3; ch++) {
+                                rgbSum += Math.abs(px[i + ch]);
+                                rgbMax = Math.max(rgbMax, Math.abs(px[i + ch]));
+                            }
+                        }
+                    }
+                    return { rgbSum, rgbMax, glError };
+                };
+                const snap = {
+                    simWidth,
+                    simHeight,
+                    dyeWidth,
+                    dyeHeight,
+                    velocityRead: readRgb(velocityFboPair.read),
+                    velocityWrite: readRgb(velocityFboPair.write),
+                    dyeRead: readRgb(dyeFboPair.read),
+                    dyeWrite: readRgb(dyeFboPair.write),
+                    divergence: readRgb(divergenceFbo),
+                    pressureRead: readRgb(pressureFboPair.read),
+                    pressureWrite: readRgb(pressureFboPair.write),
+                };
+                gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+                return snap;
+            },
+        };
 
-        function initFramebuffers() {
-            const aspectRatio = gl.canvas.width / gl.canvas.height;
-            simWidth = SIM_RESOLUTION * aspectRatio;
-            simHeight = SIM_RESOLUTION;
-            dyeWidth = DYE_RESOLUTION * aspectRatio;
-            dyeHeight = DYE_RESOLUTION;
-
-            velocityFboPair = createPingPongFramebuffers(gl, simWidth, simHeight, gl.RG16F, gl.RG, gl.HALF_FLOAT);
-            dyeFboPair = createPingPongFramebuffers(gl, dyeWidth, dyeHeight, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT);
-            divergenceFbo = createFramebuffer(gl, simWidth, simHeight, gl.R16F, gl.RED, gl.HALF_FLOAT);
-            pressureFboPair = createPingPongFramebuffers(gl, simWidth, simHeight, gl.R16F, gl.RED, gl.HALF_FLOAT);
-        }
+        // --- Framebuffer state (rebuilt on every resize) ---
+        let simWidth = 0;
+        let simHeight = 0;
+        let dyeWidth = 0;
+        let dyeHeight = 0;
+        let velocityFboPair = null;
+        let dyeFboPair = null;
+        let divergenceFbo = null;
+        let pressureFboPair = null;
 
         const advectionUniforms = getUniformMap(gl, advectionProgram, UNIFORMS.advection);
         const splatUniforms = getUniformMap(gl, splatProgram, UNIFORMS.splat);
@@ -274,6 +413,153 @@ async function main() {
         const pressureUniforms = getUniformMap(gl, pressureProgram, UNIFORMS.pressure);
         const gradientUniforms = getUniformMap(gl, gradientProgram, UNIFORMS.gradient);
         const displayUniforms = getUniformMap(gl, displayProgram, UNIFORMS.display);
+        const copyUniforms = getUniformMap(gl, copyProgram, UNIFORMS.copy);
+
+        /**
+         * Resamples an existing field texture into a new (possibly differently
+         * sized) target framebuffer. LINEAR texture filtering performs the
+         * actual interpolation, so velocity/dye content survives a resize.
+         * @param {WebGLTexture} sourceTexture
+         * @param {Object} targetFbo - Target from createFramebuffer()
+         */
+        function resampleField(sourceTexture, targetFbo) {
+            gl.bindVertexArray(quadVAO);
+            gl.useProgram(copyProgram);
+            gl.viewport(0, 0, targetFbo.width, targetFbo.height);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, targetFbo.framebuffer);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, sourceTexture);
+            gl.uniform1i(copyUniforms.sourceTexture, 0);
+            gl.disable(gl.BLEND);
+            gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+        }
+
+        /**
+         * Explicitly clears a framebuffer's texture to zero. Used for fields
+         * that are allowed to reset (pressure, divergence) and for the unused
+         * ping-pong side, guaranteeing the render loop never samples
+         * uninitialized GPU memory.
+         * @param {Object} fbo
+         */
+        function clearFbo(fbo) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo.framebuffer);
+            gl.viewport(0, 0, fbo.width, fbo.height);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+        }
+
+        /**
+         * Rebuilds every simulation/dye target for the current canvas size.
+         *
+         * Order of operations is deliberate: the new, fully initialized set of
+         * framebuffers is constructed and populated (resampled or cleared)
+         * BEFORE any module-level variable is reassigned, so a render call can
+         * never observe a half-initialized state. Only after the swap are the
+         * old textures/framebuffers deleted, and deleted objects are
+         * immediately unbound so the render loop can never reference them.
+         */
+        function rebuildFramebuffers() {
+            const aspectRatio = gl.canvas.width / gl.canvas.height;
+            // Framebuffer dimensions must be integer texel counts; guard
+            // against the degenerate 0x0 case while a window is minimized.
+            const newSimWidth = Math.max(1, Math.round(SIM_RESOLUTION * aspectRatio));
+            const newSimHeight = Math.max(1, SIM_RESOLUTION);
+            const newDyeWidth = Math.max(1, Math.round(DYE_RESOLUTION * aspectRatio));
+            const newDyeHeight = Math.max(1, DYE_RESOLUTION);
+
+            // 1. Build the complete new set first (old set stays untouched).
+            const newVelocityPair = createPingPongFramebuffers(
+                gl,
+                newSimWidth,
+                newSimHeight,
+                gl.RG16F,
+                gl.RG,
+                gl.HALF_FLOAT,
+                resources
+            );
+            const newDyePair = createPingPongFramebuffers(
+                gl,
+                newDyeWidth,
+                newDyeHeight,
+                gl.RGBA16F,
+                gl.RGBA,
+                gl.HALF_FLOAT,
+                resources
+            );
+            const newDivergenceFbo = createFramebuffer(
+                gl,
+                newSimWidth,
+                newSimHeight,
+                gl.R16F,
+                gl.RED,
+                gl.HALF_FLOAT,
+                resources
+            );
+            const newPressurePair = createPingPongFramebuffers(
+                gl,
+                newSimWidth,
+                newSimHeight,
+                gl.R16F,
+                gl.RED,
+                gl.HALF_FLOAT,
+                resources
+            );
+
+            // 2. Preserve the fields that carry visual state. The active 'read'
+            //    texture is resampled into the new 'read' texture at the new
+            //    resolution; the inactive 'write' side is zeroed explicitly.
+            if (velocityFboPair) {
+                resampleField(velocityFboPair.read.texture, newVelocityPair.read);
+                clearFbo(newVelocityPair.write);
+                resampleField(dyeFboPair.read.texture, newDyePair.read);
+                clearFbo(newDyePair.write);
+            } else {
+                // First allocation: start from a defined all-zero state.
+                clearFbo(newVelocityPair.read);
+                clearFbo(newVelocityPair.write);
+                clearFbo(newDyePair.read);
+                clearFbo(newDyePair.write);
+            }
+
+            // 3. Pressure may reset, but must be explicitly zeroed rather than
+            //    left as uninitialized memory. Divergence is recomputed every
+            //    frame but is cleared too, so no stale/undefined texels exist.
+            clearFbo(newDivergenceFbo);
+            clearFbo(newPressurePair.read);
+            clearFbo(newPressurePair.write);
+
+            // 4. Detach anything the GL might still point at, then atomically
+            //    swap the module-level references to the initialized new set.
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+            const oldVelocityPair = velocityFboPair;
+            const oldDyePair = dyeFboPair;
+            const oldDivergenceFbo = divergenceFbo;
+            const oldPressurePair = pressureFboPair;
+
+            simWidth = newSimWidth;
+            simHeight = newSimHeight;
+            dyeWidth = newDyeWidth;
+            dyeHeight = newDyeHeight;
+            velocityFboPair = newVelocityPair;
+            dyeFboPair = newDyePair;
+            divergenceFbo = newDivergenceFbo;
+            pressureFboPair = newPressurePair;
+
+            // 5. Release the old GPU objects (both ping-pong sides plus the
+            //    standalone divergence target). Nothing references them now.
+            resources.destroyPingPong(oldVelocityPair);
+            resources.destroyPingPong(oldDyePair);
+            resources.destroyFbo(oldDivergenceFbo);
+            resources.destroyPingPong(oldPressurePair);
+
+            resources.stats.resizes += 1;
+            console.debug(
+                `[fluid] rebuilt framebuffers ${simWidth}x${simHeight} / ${dyeWidth}x${dyeHeight}`,
+                window.__fluidDebug.stats
+            );
+        }
 
         setupInputHandlers(canvas, pointer);
 
@@ -307,6 +593,23 @@ async function main() {
         let animationTime = 0.6;
         // --- Main Render Loop ---
         function render() {
+            // Apply any pending canvas resize before touching a single
+            // framebuffer. Multiple resize events within one frame collapse
+            // into a single rebuild here, using the latest canvas dimensions,
+            // so the simulation never renders a half-initialized state.
+            if (resizeQueued) {
+                resizeQueued = false;
+                rebuildFramebuffers();
+            }
+
+            // Test hook: when paused, the loop services resizes (and their
+            // rebuild) but runs no simulation pass, letting a test snapshot
+            // the freshly rebuilt fields before the solver refills them.
+            if (window.__fluidDebug && window.__fluidDebug._paused) {
+                requestAnimationFrame(render);
+                return;
+            }
+
             gl.bindVertexArray(quadVAO);
 
             if (pointer.autoAnimation) {
@@ -432,11 +735,17 @@ async function main() {
             requestAnimationFrame(render);
         }
 
+        // Set by the resize handler and consumed once per animation frame.
+        // A burst of resize events (continuous window dragging) flips this
+        // repeatedly but results in exactly one rebuild, using the final
+        // canvas dimensions — intermediate sizes are never built or rendered.
+        let resizeQueued = false;
+
         function resize() {
             if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
                 canvas.width = canvas.clientWidth;
                 canvas.height = canvas.clientHeight;
-                initFramebuffers();
+                resizeQueued = true;
             }
         }
 
