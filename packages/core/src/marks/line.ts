@@ -107,7 +107,13 @@ export function line(o: LineOptions): Mark {
         )([left, high, left + wide, floor]);
       }
       const { width: w, height: h } = ctx.canvas;
-      const seam = dashFrom === undefined ? 0 : Math.min(w, Math.max(0, Math.round(ox + dashFrom * kx)));
+      // With dashFrom, the seam in device pixels straight from the current x mapping, without rounding: rounding to a
+      // pixel column could split the column the path actually draws in, leaving solid ink or starting the dashes early,
+      // and would drift from it under a zoom, pan or resize. It tracks ox, kx and dpr exactly on either direction of
+      // axis and is clamped to the canvas only for the clip rects.
+      const seam = dashFrom === undefined ? 0 : Math.min(w, Math.max(0, ox + dashFrom * kx));
+      // The solid side of the screen: x below dashFrom maps left when kx is positive, right when the axis is reversed.
+      const solidOnLeft = kx >= 0;
       const clip = (left: boolean) => {
         ctx.beginPath();
         ctx.rect(left ? 0 : seam, 0, left ? seam : w - seam, h);
@@ -208,11 +214,33 @@ export function line(o: LineOptions): Mark {
           ctx.strokeStyle = ink;
           if (!dash) return ctx.stroke(path);
           if (dashFrom !== undefined) {
+            // A seam on an edge means the solid side either fills the canvas or has no room. One unclipped stroke
+            // then draws the whole line in the one style that covers it: nothing is clipped away and the other style
+            // cannot reach the side it does not belong to. Solid is the side with x below dashFrom, which is the whole
+            // window once dashFrom is past its high-x edge and none of it past the low-x edge.
+            if (seam === 0 || seam === w) {
+              const solidWhole = solidOnLeft ? seam === w : seam === 0;
+              if (!solidWhole) {
+                ctx.lineCap = 'round';
+                ctx.setLineDash(dash.map(d => d * dpr));
+              } else ctx.setLineDash([]);
+              ctx.stroke(path);
+              return;
+            }
+            // An interior seam: solid on its own screen side and dashed on the other, in two clips that meet at the
+            // seam without overlapping, so neither style crosses it. Solid is drawn blank whatever a prior mark left.
             ctx.save();
-            clip(kx >= 0);
+            clip(solidOnLeft);
+            ctx.setLineDash([]);
             ctx.stroke(path);
             ctx.restore();
-            clip(kx < 0);
+            ctx.save();
+            clip(!solidOnLeft);
+            ctx.lineCap = 'round';
+            ctx.setLineDash(dash.map(d => d * dpr));
+            ctx.stroke(path);
+            ctx.restore();
+            return;
           }
           ctx.lineCap = 'round';
           ctx.setLineDash(dash.map(d => d * dpr));
