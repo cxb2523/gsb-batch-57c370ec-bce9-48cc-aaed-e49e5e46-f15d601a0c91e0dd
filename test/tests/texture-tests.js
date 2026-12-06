@@ -1,6 +1,20 @@
 import {describe, it} from '../mocha-support.js';
 import {createContext, createContext2} from '../webgl.js';
 import {MemInfoTracker} from './test-utils.js';
+import {assertEqual} from '../assert.js';
+
+// Checks `memory.texture` matches the sum of the sizes reported by
+// `getResourcesInfo(WebGLTexture)` and that both match `expectedSize`.
+function checkTextureResources(tracker, expectedSize, numTextures = 1) {
+  const {ext} = tracker;
+  const {memory} = ext.getMemoryInfo();
+  const textures = ext.getResourcesInfo(WebGLTexture);
+  assertEqual(textures.length, numTextures, 'number of textures');
+  const totalSize = textures.reduce((sum, tex) => sum + tex.size, 0);
+  assertEqual(totalSize, memory.texture, 'sum of texture sizes matches memory.texture');
+  assertEqual(totalSize, expectedSize, 'sum of texture sizes');
+  return textures;
+}
 
 describe('tex-image tests', () => {
 
@@ -263,6 +277,336 @@ describe('tex-image tests', () => {
 
     gl.deleteTexture(tex1);
     tracker.deleteObjectAndMemory(texSize);
+  });
+
+  it('test texStorage2D + generateMipmap (immutable)', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D, tex1);
+    gl.texStorage2D(gl.TEXTURE_2D, 3, gl.RGBA8, 32, 16);
+    const size = 4 * (
+      32 * 16 +  // level0
+      16 *  8 +  // level1
+       8 *  4    // level2
+    );
+    tracker.addMemory(size);
+    checkTextureResources(tracker, size);
+
+    // `generateMipmap` on an immutable texture must not create levels
+    // beyond the ones allocated by `texStorage2D`.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+    assertEqual(ext.getResourcesInfo(WebGLTexture).length, 0, 'textures after delete');
+  });
+
+  it('test texStorage2D cube map + generateMipmap (immutable)', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex1);
+    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 3, gl.RGBA8, 16, 16);
+    const faceSize = 4 * (
+      16 * 16 +  // level0
+       8 *  8 +  // level1
+       4 *  4    // level2
+    );
+    const size = faceSize * 6;
+    tracker.addMemory(size);
+    checkTextureResources(tracker, size);
+
+    // All 6 faces of all 3 levels exist, generateMipmap must not add more.
+    gl.generateMipmap(gl.TEXTURE_CUBE_MAP);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test texStorage3D TEXTURE_2D_ARRAY + generateMipmap depth does not halve', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex1);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 3, gl.RGBA8, 16, 16, 6);
+    const size = 4 * (
+      16 * 16 * 6 +  // level0
+       8 *  8 * 6 +  // level1
+       4 *  4 * 6    // level2
+    );
+    tracker.addMemory(size);
+    checkTextureResources(tracker, size);
+
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test texStorage3D TEXTURE_3D + generateMipmap (immutable)', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_3D, tex1);
+    gl.texStorage3D(gl.TEXTURE_3D, 3, gl.RGBA8, 16, 16, 8);
+    const size = 4 * (
+      16 * 16 * 8 +  // level0
+       8 *  8 * 4 +  // level1
+       4 *  4 * 2    // level2
+    );
+    tracker.addMemory(size);
+    checkTextureResources(tracker, size);
+
+    gl.generateMipmap(gl.TEXTURE_3D);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test texStorage2D then texImage2D overwrites a single level', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D, tex1);
+    gl.texStorage2D(gl.TEXTURE_2D, 3, gl.RGBA8, 32, 16);
+    const storageSize = 4 * (
+      32 * 16 +  // level0 512 pixels
+      16 *  8 +  // level1 128 pixels
+       8 *  4    // level2  32 pixels
+    );
+    tracker.addMemory(storageSize);
+
+    // Overwrite level 1 with a smaller image. Only that level's size
+    // changes; levels 0 and 2 must not be counted twice or dropped.
+    gl.texImage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 8, 8, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const overwrittenSize = 4 * (
+      32 * 16 +  // level0 (unchanged)
+       8 *  8 +  // level1 (overwritten)
+       8 *  4    // level2 (unchanged)
+    );
+    tracker.addMemory(overwrittenSize - storageSize);
+    const textures = checkTextureResources(tracker, overwrittenSize);
+    // `getResourcesInfo` must expose the overwritten level's size, not
+    // the original `texStorage` size.
+    assertEqual(textures[0].size, overwrittenSize, 'texture size');
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(overwrittenSize);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test texStorage2D + TEXTURE_BASE_LEVEL/TEXTURE_MAX_LEVEL', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D, tex1);
+    gl.texStorage2D(gl.TEXTURE_2D, 6, gl.RGBA8, 32, 16);
+    // An immutable texture owns *all* levels allocated by texStorage even
+    // if only a subset is used for sampling.
+    const size = 4 * (
+      32 * 16 +
+      16 *  8 +
+       8 *  4 +
+       4 *  2 +
+       2 *  1 +
+       1 *  1);
+    tracker.addMemory(size);
+
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_BASE_LEVEL, 1);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
+    // generateMipmap regenerates levels 2..3 only; those were already
+    // allocated by texStorage so memory must not change.
+    gl.generateMipmap(gl.TEXTURE_2D);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test generateMipmap honors TEXTURE_MAX_LEVEL of 0 (mutable)', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D, tex1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 32, 16, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texImage2D(gl.TEXTURE_2D, 1, gl.RGBA, 16, 8, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const size = 4 * (
+      32 * 16 +  // level0
+      16 *  8    // level1
+    );
+    tracker.addMemory(size);
+
+    // 0 is a valid TEXTURE_MAX_LEVEL. generateMipmap must only generate
+    // levels up to it (here: none).
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 0);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 1);
+    gl.generateMipmap(gl.TEXTURE_2D);
+    tracker.addMemory(0);
+    checkTextureResources(tracker, size);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test deleteTexture zeroes memory after combinations', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    const tex2 = gl.createTexture();
+    tracker.addObjects(2);
+
+    gl.bindTexture(gl.TEXTURE_2D, tex1);
+    gl.texStorage2D(gl.TEXTURE_2D, 3, gl.RGBA8, 32, 16);
+    const tex1Size = 4 * (32 * 16 + 16 * 8 + 8 * 4);
+    tracker.addMemory(tex1Size);
+
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex2);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 2, gl.RGBA8, 16, 16, 4);
+    const tex2Size = 4 * (16 * 16 * 4 + 8 * 8 * 4);
+    tracker.addMemory(tex2Size);
+
+    checkTextureResources(tracker, tex1Size + tex2Size, 2);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(tex1Size);
+    checkTextureResources(tracker, tex2Size, 1);
+
+    gl.deleteTexture(tex2);
+    tracker.deleteObjectAndMemory(tex2Size);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after deleting all textures');
+    assertEqual(ext.getResourcesInfo(WebGLTexture).length, 0, 'textures after deleting all textures');
+  });
+
+  it('test texStorage3D then texImage3D overwrites a single level', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex1);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 3, gl.RGBA8, 16, 16, 6);
+    const storageSize = 4 * (
+      16 * 16 * 6 +  // level0
+       8 *  8 * 6 +  // level1
+       4 *  4 * 6    // level2
+    );
+    tracker.addMemory(storageSize);
+
+    // Overwrite level 2: depth (slices) must not be halved for 2D arrays.
+    gl.texImage3D(gl.TEXTURE_2D_ARRAY, 2, gl.RGBA8, 2, 2, 6, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const overwrittenSize = 4 * (
+      16 * 16 * 6 +  // level0 (unchanged)
+       8 *  8 * 6 +  // level1 (unchanged)
+       2 *  2 * 6    // level2 (overwritten)
+    );
+    tracker.addMemory(overwrittenSize - storageSize);
+    const textures = checkTextureResources(tracker, overwrittenSize);
+    assertEqual(textures[0].size, overwrittenSize, 'texture size');
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(overwrittenSize);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
+  });
+
+  it('test texStorage2D cube map then texImage2D overwrites one face level', () => {
+    const {gl, ext} = createContext2();
+    if (!gl) {
+      return;
+    }
+    const tracker = new MemInfoTracker(gl, 'texture');
+
+    const tex1 = gl.createTexture();
+    tracker.addObjects(1);
+
+    gl.bindTexture(gl.TEXTURE_CUBE_MAP, tex1);
+    gl.texStorage2D(gl.TEXTURE_CUBE_MAP, 2, gl.RGBA8, 16, 16);
+    const faceSize = 4 * (
+      16 * 16 +  // level0
+       8 *  8    // level1
+    );
+    const storageSize = faceSize * 6;
+    tracker.addMemory(storageSize);
+
+    // Overwrite level 1 of a single face. The other 5 faces and level 0
+    // must be untouched.
+    gl.texImage2D(gl.TEXTURE_CUBE_MAP_NEGATIVE_Z, 1, gl.RGBA8, 4, 4, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    const overwrittenSize = storageSize - 4 * 8 * 8 + 4 * 4 * 4;
+    tracker.addMemory(overwrittenSize - storageSize);
+    checkTextureResources(tracker, overwrittenSize);
+
+    gl.deleteTexture(tex1);
+    tracker.deleteObjectAndMemory(overwrittenSize);
+    assertEqual(ext.getMemoryInfo().memory.texture, 0, 'memory.texture after delete');
   });
 
   it('test activeTexture', () => {

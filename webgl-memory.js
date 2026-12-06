@@ -708,8 +708,43 @@
       return info;
     }
 
+    function getTextureParameter(info, pname, defaultValue) {
+      // NOTE: don't use `||` here. 0 is a valid value for both
+      // TEXTURE_BASE_LEVEL and TEXTURE_MAX_LEVEL.
+      return info.parameters && info.parameters.has(pname)
+        ? info.parameters.get(pname)
+        : defaultValue;
+    }
+
+    // Recomputes `info.size` from the mip levels that actually exist and
+    // adjusts `memory.texture` by the difference. `info.size` is the single
+    // source of truth for both `getResourcesInfo` and `getMemoryInfo` so
+    // they can never get out of sync.
+    function updateTextureSize(info) {
+      const oldSize = info.size || 0;
+      let size = 0;
+      for (const faces of info.mips || []) {
+        if (!faces) {
+          continue;
+        }
+        for (const face of faces) {
+          if (face) {
+            size += face.size || 0;
+          }
+        }
+      }
+      info.size = size;
+      memory.texture += size - oldSize;
+    }
+
     function updateMipLevel(info, target, level, internalFormat, width, height, depth, type) {
-      const oldSize = info.size;
+      // Immutable textures only have the levels allocated by `texStorage2D/3D`.
+      // Uploading/allocating a level outside that range doesn't exist on the
+      // GPU (and is a GL error), so don't count it.
+      if (info.texStorageLevels && (level < 0 || level >= info.texStorageLevels)) {
+        return;
+      }
+
       const newMipSize = getBytesForMip(internalFormat, width, height, depth, type);
 
       const faceNdx = isCubemapFace(target)
@@ -719,7 +754,6 @@
       info.mips = info.mips || [];
       info.mips[level] = info.mips[level] || [];
       const mipFaceInfo = info.mips[level][faceNdx] || {};
-      info.size -= mipFaceInfo.size || 0;
 
       mipFaceInfo.size = newMipSize;
       mipFaceInfo.internalFormat = internalFormat;
@@ -729,16 +763,33 @@
       mipFaceInfo.depth = depth;
 
       info.mips[level][faceNdx] = mipFaceInfo;
-      info.size += newMipSize;
-
-      memory.texture -= oldSize;
-      memory.texture += info.size;
+      // Replacing the entry for a single level (eg, `texImage2D` overwriting
+      // a level allocated by `texStorage2D`) only counts the new size.
+      updateTextureSize(info);
 
       info.stackUpdated = getStackTrace();
     }
 
+    // Returns the highest mip level that can exist for a texture.
+    // For immutable textures (allocated with `texStorage2D/3D`) that is the
+    // level count passed to `texStorage`. Mutable textures get their levels
+    // one at a time via `texImage2D/3D`, `generateMipmap` etc, so there is
+    // no upper bound beyond the base level dimensions.
+    function getMaxMipLevel(info) {
+      return info.texStorageLevels ? info.texStorageLevels - 1 : Infinity;
+    }
+
     function updateTexStorage(target, levels, internalFormat, width, height, depth) {
       const info = getTextureInfo(target);
+
+      // `texStorage2D/3D` allocates the entire mip chain at once and makes
+      // the texture immutable. Any previously tracked levels are replaced so
+      // only the levels that actually exist are counted.
+      memory.texture -= info.size || 0;
+      info.size = 0;
+      info.mips = [];
+      info.texStorageLevels = levels;
+
       const numFaces = target === TEXTURE_CUBE_MAP ? 6 : 1;
       const baseFaceTarget = target === TEXTURE_CUBE_MAP ? TEXTURE_CUBE_MAP_POSITIVE_X : target;
       for (let level = 0; level < levels; ++level) {
@@ -962,9 +1013,22 @@
         }
         const [target] = args;
         const info = getTextureInfo(target);
-        const baseMipNdx = info.parameters ? info.parameters.get(TEXTURE_BASE_LEVEL) || 0 : 0;
-        const maxMipNdx = info.parameters ? info.parameters.get(TEXTURE_MAX_LEVEL) || 1024 : 1024;
-        const mipInfo = info.mips[baseMipNdx][0];
+        const baseMipNdx = getTextureParameter(info, TEXTURE_BASE_LEVEL, 0);
+        // For immutable textures `generateMipmap` only generates levels that
+        // were allocated by `texStorage2D/3D`; it doesn't create new ones.
+        const maxMipNdx = Math.min(
+          getTextureParameter(info, TEXTURE_MAX_LEVEL, 1024),
+          getMaxMipLevel(info));
+        const mipFaces = info.mips && info.mips[baseMipNdx];
+        if (!mipFaces) {
+          return;
+        }
+        // Use the first face that actually exists at the base level to
+        // derive the dimensions for the generated levels.
+        const mipInfo = mipFaces.find(face => face);
+        if (!mipInfo) {
+          return;
+        }
         let {width, height, depth} = mipInfo;
         const {internalFormat, type} = mipInfo;
         let level = baseMipNdx + 1;
