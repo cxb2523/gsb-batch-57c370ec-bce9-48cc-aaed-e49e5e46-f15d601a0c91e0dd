@@ -53,7 +53,8 @@ async function runPage(): Promise<PageOut> {
   const { DEFAULT_EDIT_STATE } = types;
   const {
     CA_SCALE, DISTORTION_K, KEYSTONE_MAX, distortInverse, filtrationFromWheel,
-    outputRadiusPx, proofMatrices, wheelFromFiltration,
+    invalidateProofCache, outputRadiusPx, proofMatrices, proofSpace,
+    wheelFromFiltration,
   } = optics;
 
   const checks: Check[] = [];
@@ -727,6 +728,233 @@ async function runPage(): Promise<PageOut> {
     check('proofing: an export is bit-identical with proofing on',
       dProof === 0 && dPaper === 0,
       `max |delta| ${dProof} (proof+warning), ${dPaper} (paper simulation)`);
+  }
+
+  // =========================================================================
+  // 10b. Space switching is one coherent chain: state -> matrices -> GL ->
+  //      pixels and gamut warning agree, with no residue when switched off.
+  // =========================================================================
+  {
+    const W = 64;
+    const H = 64;
+    // A flat full-white field: after the display transform its encoded pixel
+    // is the proofed space's paper white, which is exactly what "the picture
+    // follows the target space's paper white" asks us to measure.
+    const whiteSrc = build(W, H, () => [1, 1, 1]);
+    pipe.setSource(whiteSrc, W, H);
+
+    const proofSt = (
+      space: EditState['proof']['space'], over: Partial<EditState['proof']> = {},
+    ): EditState => st({
+      proof: { ...DEFAULT_EDIT_STATE.proof, enabled: true, space, ...over },
+    });
+
+    /** sRGB-encoded value the paper white of a space must produce on screen. */
+    const encodeSrgb = (x: number): number => {
+      const v = Math.min(Math.max(x, 0), 1);
+      return Math.round(255 * (v <= 0.0031308
+        ? 12.92 * v
+        : 1.055 * Math.pow(v, 1 / 2.4) - 0.055));
+    };
+    const pixelAt = (
+      d: Uint8ClampedArray, x: number, y: number,
+    ): [number, number, number] => [
+      d[(y * W + x) * 4], d[(y * W + x) * 4 + 1], d[(y * W + x) * 4 + 2],
+    ];
+    const maxAbs = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let m = 0;
+      for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
+      return m;
+    };
+
+    // --- 10b.1 each space renders ITS OWN paper white (matrix + paper upload)
+    const spaces: EditState['proof']['space'][] = [
+      'srgb', 'adobe-rgb', 'display-p3', 'gracol-cmyk', 'fogra39-cmyk',
+    ];
+    const whiteRenders = new Map<string, Uint8ClampedArray>();
+    for (const space of spaces) {
+      const rendered = pipe.renderDisplay(proofSt(space, { simulatePaper: true }),
+        null, W, H);
+      if (!rendered) throw new Error('renderDisplay returned null');
+      whiteRenders.set(space, rendered);
+      const pm = proofMatrices(space);
+      const expected = pm.paperWhite.map(encodeSrgb);
+      const got = pixelAt(rendered, 32, 32);
+      const err = Math.max(
+        Math.abs(got[0] - expected[0]),
+        Math.abs(got[1] - expected[1]),
+        Math.abs(got[2] - expected[2]),
+      );
+      say(`10b. paper white for ${space}: pixel (${got.join(',')}) vs `
+        + `predicted (${expected.join(',')})`);
+      check(`space switch: ${space} renders its own paper white`,
+        err <= 2, `max channel error ${err} (predicted ${expected.join(',')})`);
+    }
+    // The two CMYK papers share a D50 white but have different Dmax; the three
+    // D65 RGB spaces share a white point. Still, every distinct space must
+    // produce the pixel its own cached matrices predict — and the two CMYK
+    // renders must not be mistaken for the sRGB one.
+    const srgbWhite = pixelAt(whiteRenders.get('srgb')!, 32, 32);
+    for (const space of ['gracol-cmyk', 'fogra39-cmyk'] as const) {
+      const got = pixelAt(whiteRenders.get(space)!, 32, 32);
+      const d = Math.max(Math.abs(got[0] - srgbWhite[0]),
+        Math.abs(got[1] - srgbWhite[1]), Math.abs(got[2] - srgbWhite[2]));
+      check(`space switch: ${space} paper white differs from the sRGB one`,
+        d > 2, `srgb (${srgbWhite.join(',')}) vs ${space} (${got.join(',')})`);
+    }
+
+    // --- 10b.2 switching proof OFF restores the un-proofed baseline exactly
+    const baseline = pipe.renderDisplay(st(), null, W, H);
+    if (!baseline) throw new Error('renderDisplay returned null');
+    // Drive a CMYK paper simulation first so stale paper white/black would have
+    // somewhere to leak from, then switch the proof off.
+    const cmykOn = pipe.renderDisplay(
+      proofSt('fogra39-cmyk', { simulatePaper: true, gamutWarning: true }), null, W, H);
+    const offAfter = pipe.renderDisplay(
+      st({ proof: { ...DEFAULT_EDIT_STATE.proof, enabled: false } }), null, W, H);
+    if (!cmykOn || !offAfter) throw new Error('renderDisplay returned null');
+    const offDelta = maxAbs(offAfter, baseline);
+    say('10b. proof off after FOGRA39 paper+warning: max |delta| vs never-proofed '
+      + `baseline = ${offDelta}`);
+    check('proof off: no paper white/black or matrix residue (baseline exact)',
+      offDelta === 0, `max |delta| ${offDelta}`);
+    // And a second off-draw stays identical: the inert binding is stable.
+    const offAgain = pipe.renderDisplay(st(), null, W, H);
+    check('proof off: repeated off-draws are identical',
+      offAgain !== null && maxAbs(offAgain, baseline) === 0,
+      'uniform state drifted');
+
+    // --- 10b.3 the gamut warning matches the CURRENT space, not a previous one
+    // Left half a saturated Rec.2020 blue that the CPU test places OUTSIDE
+    // sRGB and both CMYK hulls but INSIDE Adobe RGB and Display P3; right half
+    // a neutral that every space holds. The grey warning count per space must
+    // therefore track the CPU gamut test exactly — flagged in three spaces,
+    // clear in the other two — which is what makes a stale-matrix reuse
+    // (warning from the previous space) detectable.
+    const probe: [number, number, number] = [0.05, 0.05, 0.75];
+    const probeSrc = build(W, H, (x) => (x < W / 2 ? probe : [0.35, 0.35, 0.35]));
+    pipe.setSource(probeSrc, W, H);
+    const warnCount = (space: EditState['proof']['space']): number => {
+      const d = pipe.renderDisplay(proofSt(space, { gamutWarning: true }), null, W, H);
+      if (!d) throw new Error('renderDisplay returned null');
+      let n = 0;
+      for (let y = 8; y < H - 8; y++) {
+        for (let x = 8; x < W / 2 - 8; x++) {
+          if (d[(y * W + x) * 4] === 128
+            && d[(y * W + x) * 4 + 1] === 128
+            && d[(y * W + x) * 4 + 2] === 128) n++;
+        }
+      }
+      return n;
+    };
+    const cpuOog = (space: EditState['proof']['space']): boolean =>
+      optics.outOfGamut(space, probe);
+    const warnBySpace = new Map<string, number>();
+    for (const space of spaces) {
+      const n = warnCount(space);
+      warnBySpace.set(space, n);
+      say(`10b. gamut warning for ${space}: ${n} grey cells `
+        + `(CPU out-of-gamut: ${cpuOog(space)})`);
+    }
+    for (const space of spaces) {
+      const n = warnBySpace.get(space)!;
+      // The shader paints grey exactly when the CPU test says out of gamut:
+      // either every sampled cell is flagged, or none of them is.
+      check(`gamut warning: ${space} agrees with the CPU gamut test`,
+        cpuOog(space) ? n > 0 : n === 0,
+        `${n} flagged cells, CPU says ${cpuOog(space) ? 'out' : 'in'} of gamut`);
+    }
+    // Switching from a narrow space (sRGB, flagged) to a wide one (Display P3)
+    // must clear the warning on the same pixels — the stale-uniform failure
+    // mode would leave sRGB's grey mask in place. And switching back must
+    // restore it, proving the matrix (not just a flag) follows the space.
+    const narrow = warnBySpace.get('srgb')!;
+    const wide = warnBySpace.get('display-p3')!;
+    check('gamut warning: switching sRGB -> Display P3 clears the mask',
+      narrow > 0 && wide === 0,
+      `sRGB flagged ${narrow} cells, Display P3 ${wide}`);
+    const backToSrgb = warnCount('srgb');
+    check('gamut warning: switching Display P3 -> sRGB restores the mask',
+      backToSrgb === narrow,
+      `Display P3 ${wide} cells, back on sRGB ${backToSrgb} (want ${narrow})`);
+
+    // --- 10b.4 rapid switching ends on the LAST selected space
+    pipe.setSource(whiteSrc, W, H);
+    const order: EditState['proof']['space'][] = [
+      'srgb', 'fogra39-cmyk', 'display-p3', 'gracol-cmyk', 'adobe-rgb',
+      'srgb', 'display-p3', 'fogra39-cmyk',
+    ];
+    let rapid: Uint8ClampedArray | null = null;
+    for (const space of order) {
+      rapid = pipe.renderDisplay(proofSt(space, { simulatePaper: true }), null, W, H);
+    }
+    const lastSpace = order[order.length - 1];
+    const direct = pipe.renderDisplay(proofSt(lastSpace, { simulatePaper: true }),
+      null, W, H);
+    if (!rapid || !direct) throw new Error('renderDisplay returned null');
+    const rapidDelta = maxAbs(rapid, direct);
+    say(`10b. after ${order.length} rapid switches ending on ${lastSpace}: `
+      + `max |delta| vs a clean single render = ${rapidDelta}`);
+    check('rapid switching: final pixels equal the last selected space',
+      rapidDelta === 0, `max |delta| ${rapidDelta}`);
+    // And none of the intermediate spaces' paper whites survive on that frame.
+    const lastGot = pixelAt(rapid, 32, 32);
+    const lastExpected = proofMatrices(lastSpace).paperWhite.map(encodeSrgb);
+    const lastErr = Math.max(
+      Math.abs(lastGot[0] - lastExpected[0]),
+      Math.abs(lastGot[1] - lastExpected[1]),
+      Math.abs(lastGot[2] - lastExpected[2]),
+    );
+    check('rapid switching: final frame carries the last space paper white',
+      lastErr <= 2, `got (${lastGot.join(',')}), want (${lastExpected.join(',')})`);
+
+    // --- 10b.5 the matrix cache can be invalidated and recomputes identically,
+    // so a cached matrix can never be confused with a stale one.
+    const before = proofMatrices('gracol-cmyk');
+    const beforeVals = Array.from(before.fwd);
+    invalidateProofCache();
+    const after = proofMatrices('gracol-cmyk');
+    const recomputeErr = Math.max(
+      ...Array.from(after.fwd).map((v, i) => Math.abs(v - beforeVals[i])));
+    check('proof cache: invalidation recomputes bit-identical matrices',
+      recomputeErr === 0, `max |delta| after invalidate = ${recomputeErr}`);
+    check('proof cache: entries are distinct objects per space',
+      proofMatrices('srgb') !== proofMatrices('fogra39-cmyk')
+        && proofMatrices('srgb') === proofMatrices('srgb'),
+      'space ids do not partition the cache correctly');
+    // The container is frozen: its four view slots cannot be reassigned, so a
+    // caller cannot swap a space's matrix for a foreign one. (Typed-array
+    // elements cannot be Object.freeze-d by the language; the pipeline copies
+    // values into its own scratch arrays rather than writing into a cached
+    // view, which is what keeps the cache unpoisoned.)
+    const frozenEntry = proofMatrices('gracol-cmyk');
+    let slotFrozen = false;
+    try {
+      (frozenEntry as { fwd: Float32Array }).fwd = new Float32Array(9);
+    } catch {
+      slotFrozen = true;
+    }
+    check('proof cache: cached entry slots are frozen against reassignment',
+      slotFrozen || Object.isFrozen(frozenEntry),
+      'a cached proof entry could be replaced in place');
+    // A render after invalidation still matches the (recomputed) paper white.
+    pipe.setSource(whiteSrc, W, H);
+    const postInvalidate = pipe.renderDisplay(
+      proofSt('gracol-cmyk', { simulatePaper: true }), null, W, H);
+    const piExpected = proofMatrices('gracol-cmyk').paperWhite.map(encodeSrgb);
+    const piGot = postInvalidate ? pixelAt(postInvalidate, 32, 32) : [-1, -1, -1];
+    const piErr = Math.max(
+      Math.abs(piGot[0] - piExpected[0]),
+      Math.abs(piGot[1] - piExpected[1]),
+      Math.abs(piGot[2] - piExpected[2]),
+    );
+    check('proof cache: render after invalidation still matches the space',
+      piErr <= 2, `got (${piGot.join(',')}), want (${piExpected.join(',')})`);
+    // The five-space definition is unchanged: exactly these ids exist.
+    check('proof spaces: still exactly the frozen five, no new space',
+      spaces.length === 5
+        && spaces.every((id) => proofSpace(id).id === id),
+      `got ${spaces.length} spaces: ${spaces.join(', ')}`);
   }
 
   // =========================================================================

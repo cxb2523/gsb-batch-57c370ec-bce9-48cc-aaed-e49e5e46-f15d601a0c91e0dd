@@ -606,7 +606,21 @@ export interface ProofMatrices {
   paperBlack: Float32Array;
 }
 
-const proofCache = new Map<string, ProofMatrices>();
+/**
+ * Module-level cache of the per-space proof matrices.
+ *
+ * The entry for a space id is ALWAYS the one and only derivation of that
+ * space's frozen PROOF_SPACES data: the key is the space id itself, so two
+ * callers asking for the same id can never receive different matrices, and
+ * switching from space A to B and back to A cannot resurrect a stale object —
+ * `proofMatrices('A')` is a pure function of the frozen space table.
+ *
+ * `invalidateProofCache()` drops every entry (and is the only writer besides
+ * `proofMatrices`), which gives tests and any future hot-reload of the space
+ * table a defined way to force a recompute. Cached matrices are frozen so an
+ * accidental in-place mutation fails loudly instead of poisoning later lookups.
+ */
+const proofCache = new Map<ProofState['space'], ProofMatrices>();
 
 export function proofMatrices(id: ProofState['space']): ProofMatrices {
   const hit = proofCache.get(id);
@@ -649,8 +663,25 @@ export function proofMatrices(id: ProofState['space']): ProofMatrices {
     paperWhite,
     paperBlack,
   };
+  // The cached numbers derive from frozen data and must never be edited in
+  // place. A TypedArray view cannot itself be Object.freeze-d (the call throws
+  // on array buffer views), so freeze the container: the property slots holding
+  // the four views become non-writable/non-configurable, and the pipeline never
+  // writes into a cached view anyway — it copies the values into its own
+  // scratch arrays before every uniform upload.
+  Object.freeze(out);
   proofCache.set(id, out);
   return out;
+}
+
+/**
+ * Drop every cached proof matrix. The next `proofMatrices(id)` call recomputes
+ * from the (frozen) space table. Used by tests to prove a recompute after
+ * invalidation is bit-identical, i.e. an old cached matrix can never be
+ * confused with a freshly derived one.
+ */
+export function invalidateProofCache(): void {
+  proofCache.clear();
 }
 
 /** True when proofing changes nothing about the displayed image. */

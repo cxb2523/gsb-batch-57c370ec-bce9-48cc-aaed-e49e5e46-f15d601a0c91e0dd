@@ -500,6 +500,19 @@ class Pipeline implements GpuPipelineExt {
   private readonly bwFallback = new Float32Array([0.2627, 0.6780, 0.0593]);
   private readonly identity9 = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
   private readonly ones3 = new Float32Array([1, 1, 1]);
+  private readonly zeros3 = new Float32Array([0, 0, 0]);
+
+  // Soft-proofing uniform state. The display program's proof uniforms are
+  // bound ONLY here, and re-bound on every drawDisplay whose effective proof
+  // configuration differs from the last one — including the transition to
+  // "proof off", which uploads inert identity/zero values so a disabled proof
+  // can never leave the previous space's matrices or paper white/black behind.
+  // The key is the full configuration (mode + space + both toggles): any
+  // change the shader can see forces a re-upload, so after a burst of rapid
+  // switches the GL state is provably that of the last selected space.
+  private proofKey = '';
+  private readonly proofFwdScratch = new Float32Array(9);
+  private readonly proofBackScratch = new Float32Array(9);
 
   // Histogram resources (preallocated; readHistogram is allocation-free).
   private histTarget: Target | null = null;
@@ -2051,6 +2064,72 @@ class Pipeline implements GpuPipelineExt {
   }
 
   /**
+   * Bring every soft-proofing uniform of the display program into agreement
+   * with `proof` — the single GL-side step of the chain
+   * "state change -> matrices ready -> uniforms updated -> pixels and gamut
+   * warning agree".
+   *
+   * The whole proof configuration is reduced to one string key and compared
+   * against what is currently bound, so:
+   *  - switching SPACE re-uploads fwd/back matrices AND paper white/black (the
+   *    matrix cache is keyed by space id, but the GL program holds only one
+   *    copy — it must be overwritten with the selected space's values);
+   *  - toggling the gamut warning or paper simulation re-uploads only what can
+   *    have changed, and the pixels and the panel read the same configuration;
+   *  - turning proofing OFF uploads an explicit inert state (uProof = 0,
+   *    identity matrices, zero paper values, warning/paper off). The previous
+   *    space's paper white/black therefore cannot linger in the program and
+   *    affect a later draw;
+   *  - a burst of rapid switches ends with the uniforms of the LAST selected
+   *    configuration, because each call is a full unconditional reconciliation
+   *    whenever the key differs.
+   *
+   * No GL textures or other objects are created: only uniform writes, so the
+   * switch path cannot leak GL resources. The matrix values are copied into
+   * per-pipeline scratch arrays before upload (the cached matrices are frozen
+   * shared views), keeping the GL state owned by this pipeline.
+   */
+  private syncProofUniforms(proof: ProofState | null): void {
+    const gl = this.gl;
+    const on = proof !== null && proof.enabled;
+    const mode = !on ? 0 : proof!.intent === 'perceptual' ? 2 : 1;
+    const space = on ? proof!.space : '';
+    const warn = on && proof!.gamutWarning;
+    const paper = on && proof!.simulatePaper;
+    // Every shader-visible input participates in the key, including the
+    // off state, so "off" and "on with defaults" can never share a binding.
+    const key = `${mode}|${space}|${warn ? 1 : 0}|${paper ? 1 : 0}`;
+    if (key === this.proofKey) return;
+
+    gl.uniform1i(this.loc(this.pDisplay, 'uProof'), mode);
+    gl.uniform1f(this.loc(this.pDisplay, 'uProofWarn'), warn ? 1 : 0);
+    gl.uniform1f(this.loc(this.pDisplay, 'uProofPaper'), paper ? 1 : 0);
+    if (on) {
+      const pm = proofMatrices(proof!.space);
+      this.proofFwdScratch.set(pm.fwd);
+      this.proofBackScratch.set(pm.back);
+      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofM'),
+        true, this.proofFwdScratch);
+      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofBack'),
+        true, this.proofBackScratch);
+      // Paper white/black belong to the selected space: upload them together
+      // with the matrices so the simulation can never pair space A's paper
+      // with space B's transform.
+      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperW'), pm.paperWhite);
+      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperB'), pm.paperBlack);
+    } else {
+      // Explicit inert state: identity transforms leave the colour alone, and
+      // zero paper values make any accidental read a no-op rather than the
+      // previous space's media white/black.
+      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofM'), true, this.identity9);
+      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofBack'), true, this.identity9);
+      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperW'), this.zeros3);
+      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperB'), this.zeros3);
+    }
+    this.proofKey = key;
+  }
+
+  /**
    * Display finishing pass: draws `tex` (linear Rec.2020) into `target`
    * (or the canvas when null) with the Rec.2020 -> sRGB transform, gamut
    * soft-clip, sRGB encode, dither and stage-color compositing.
@@ -2078,18 +2157,7 @@ class Pipeline implements GpuPipelineExt {
     const gl = this.gl;
     gl.useProgram(this.pDisplay);
     gl.uniform2f(this.loc(this.pDisplay, 'uOrigin'), 0, originY);
-    const proofOn = proof !== null && proof.enabled;
-    gl.uniform1i(this.loc(this.pDisplay, 'uProof'),
-      !proofOn ? 0 : proof.intent === 'perceptual' ? 2 : 1);
-    if (proofOn) {
-      const pm = proofMatrices(proof.space);
-      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofM'), true, pm.fwd);
-      gl.uniformMatrix3fv(this.loc(this.pDisplay, 'uProofBack'), true, pm.back);
-      gl.uniform1f(this.loc(this.pDisplay, 'uProofWarn'), proof.gamutWarning ? 1 : 0);
-      gl.uniform1f(this.loc(this.pDisplay, 'uProofPaper'), proof.simulatePaper ? 1 : 0);
-      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperW'), pm.paperWhite);
-      gl.uniform3fv(this.loc(this.pDisplay, 'uPaperB'), pm.paperBlack);
-    }
+    this.syncProofUniforms(proof);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.uniform4f(this.loc(this.pDisplay, 'uQuad'), qx, qy, qw, qh);
