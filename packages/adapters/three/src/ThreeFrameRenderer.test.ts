@@ -21,6 +21,7 @@ import {
   type DecodedFrame,
   type Framing,
   type FrameSink,
+  type Matrix3,
   type MeiDistortion,
   type Presentation,
   type StitchingSetup,
@@ -40,6 +41,7 @@ import {
   gradientFrame,
   GRADIENT_SIZE,
   halvesFrame,
+  paintedFrame,
   solidFrame,
   stripesFrame,
   stripFrame,
@@ -114,6 +116,27 @@ function bodyDirectionAt(yawDegrees: number, pitchDegrees: number): Vector3 {
   const yaw = degreesToRadians(degrees(yawDegrees));
   const pitch = degreesToRadians(degrees(pitchDegrees));
   return [Math.sin(yaw) * Math.cos(pitch), -Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+}
+
+/**
+ * The back lens turned half a turn about the body's lateral axis: a back-to-back lens then faces
+ * forward, so what it sees covers the front and the back falls outside both fields.
+ */
+function backLensFacingForward(setup: StitchingSetup): Matrix3 {
+  const back = setup.lenses[1];
+  if (!back) throw new Error('the synthetic setup has two lenses');
+  return multiplyMatrices(back.rotation, rotationAboutY(radians(Math.PI)));
+}
+
+/**
+ * Two differently shaded grey gradients: the level a lens meters along the seam depends on which
+ * texels its pose samples there, so a pose change moves the gain the matcher derives.
+ */
+function distinctGradientPair(): DecodedFrame<VideoFrame>[] {
+  return [
+    paintedFrame(GRADIENT_SIZE, (column) => column / (GRADIENT_SIZE - 1)),
+    paintedFrame(GRADIENT_SIZE, (column, row) => (column + row) / (2 * (GRADIENT_SIZE - 1))),
+  ];
 }
 
 const UNITY_GAIN: Vector3 = [1, 1, 1];
@@ -565,6 +588,190 @@ describe('ThreeFrameRenderer', () => {
         [1, 1, 1],
       ]);
     }).toThrow(expect.objectContaining({ code: 'index-out-of-range' }));
+  });
+
+  describe('setLensPose', () => {
+    it('turns one lens to a new pose while playing: the back lens comes to face forward', () => {
+      const renderer = open();
+      renderer.setViewMode('equirectangular');
+      presentRedAndBlue(renderer);
+      renderer.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      // Both lenses now image the front; the back direction neither lens covers goes black.
+      const ahead = pixelTowards(renderer, [0, 0, 1]);
+      expect(ahead.r).toBeGreaterThan(MIXED);
+      expect(ahead.b).toBeGreaterThan(MIXED);
+      const behind = pixelTowards(renderer, [0, 0, -1]);
+      expect(behind.r).toBeLessThan(DIM);
+      expect(behind.b).toBeLessThan(DIM);
+    });
+
+    it('draws the new pose only when its schedule says, like the other settings', () => {
+      const schedule = new HeldDraws();
+      const renderer = open(undefined, SIZE, schedule);
+      renderer.setViewMode('equirectangular');
+      presentRedAndBlue(renderer);
+      renderer.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      expect(pixelTowards(renderer, [0, 0, 1]).b).toBeLessThan(DIM);
+      schedule.drawPending();
+      expect(pixelTowards(renderer, [0, 0, 1]).b).toBeGreaterThan(MIXED);
+    });
+
+    it('keeps the new pose through a quality change and a resize, neither restores the creation pose', () => {
+      const renderer = open();
+      renderer.setViewMode('equirectangular');
+      presentRedAndBlue(renderer);
+      renderer.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      const isFacingForward = (): boolean =>
+        pixelTowards(renderer, [0, 0, 1]).b > MIXED && pixelTowards(renderer, [0, 0, -1]).b < DIM;
+      expect(isFacingForward()).toBe(true);
+      for (const quality of ['fast', 'balanced', 'high'] as const) {
+        renderer.setQuality(quality);
+        expect(isFacingForward()).toBe(true);
+      }
+      renderer.resize({ width: 128, height: 64 });
+      expect(pixelTowards(renderer, [0, 0, 1], { width: 128, height: 64 }).b).toBeGreaterThan(
+        MIXED,
+      );
+    });
+
+    it('still applies the row corrections and the stabilization before the new pose, in their order', () => {
+      const correction = rotationAboutY(radians(Math.PI / 2));
+      const stabilization = rotationAboutX(radians(Math.PI / 6));
+      const both = multiplyMatrices(correction, stabilization);
+      const turned = open();
+      turned.setViewMode('equirectangular');
+      turned.setStabilization(stabilization);
+      turned.setRowCorrections(Array.from({ length: ROW_CORRECTION_COUNT }, () => correction));
+      turned.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      present(turned, [gradientFrame(), solidFrame('#0000ff')]);
+      // Same pose, only the stabilization and the per-row turn folded together as one: the
+      // reference reads the same texels only if both still act before the lens rotation.
+      const reference = open();
+      reference.setViewMode('equirectangular');
+      reference.setStabilization(both);
+      reference.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      present(reference, [gradientFrame(), solidFrame('#0000ff')]);
+      for (const [yaw, pitch] of PROBES_ON_LENS_ZERO) {
+        const ray = transformVector(transposeMatrix(both), bodyDirectionAt(yaw, pitch));
+        expectColoursClose(pixelTowards(turned, ray), pixelTowards(reference, ray));
+      }
+    });
+
+    it('measures the seam with the new pose: a turned lens meters other texels and a turn back restores them', async () => {
+      const setup = setupAsRecorded(MULTI_TRACK);
+      const renderer = open(setup);
+      renderer.setViewMode('equirectangular');
+      const meter = renderer.createSeamMeter();
+      // Gradients: a turn of the lens shifts which texel lands on each direction of the seam
+      // ring, so the row's mean colour moves; solid frames could not tell the poses apart.
+      present(renderer, [gradientFrame(), gradientFrame()]);
+      const before = await meter.measure();
+      expect(before).toHaveLength(2);
+      // A moderate turn keeps both lenses imaging the whole ring, so both rows stay comparable.
+      const front = setup.lenses[0];
+      if (!front) throw new Error('the synthetic setup has two lenses');
+      const turnedPose = multiplyMatrices(front.rotation, rotationAboutY(radians(Math.PI / 18)));
+      renderer.setLensPose(0, turnedPose);
+      const turned = await meter.measure();
+      expect(turned).toHaveLength(2);
+      expect(turned).not.toEqual(before);
+      renderer.setLensPose(0, front.rotation);
+      const restored = await meter.measure();
+      expect(restored).toEqual(before);
+      meter.dispose();
+    });
+
+    it('feeds the gain matching its seam measurements through the new pose', async () => {
+      const setup = setupAsRecorded(MULTI_TRACK);
+      // Each renderer gets its own matcher, whose first measurement is taken without the
+      // low-pass filtering.
+      const pose = multiplyMatrices(
+        setup.lenses[1]!.rotation,
+        rotationAboutY(radians(Math.PI / 4)),
+      );
+      const turned = open();
+      turned.setViewMode('equirectangular');
+      const turnedMatching = gainMatchingOver(turned);
+      turnedMatching.enable();
+      turned.setLensPose(1, pose);
+      present(turnedMatching, distinctGradientPair());
+      await turnedMatching.matchNow();
+
+      const asRecorded = open();
+      asRecorded.setViewMode('equirectangular');
+      const recordedMatching = gainMatchingOver(asRecorded);
+      recordedMatching.enable();
+      present(recordedMatching, distinctGradientPair());
+      await recordedMatching.matchNow();
+
+      const seam = equirectangularPixelOf([1, 0, 0], SIZE);
+      // The matcher measured different means from the turned seam and applied different gains:
+      // a stale seam from the old pose would have drawn the as-recorded level.
+      expect(pixelAt(turned, seam).g).not.toBe(pixelAt(asRecorded, seam).g);
+
+      // Back at the creation pose the renderer meters the as-recorded seam again; repeated
+      // measurements drive the low-passed gains onto it (the matcher's 1.5 s time constant).
+      turned.setLensPose(1, setup.lenses[1]!.rotation);
+      let difference = Math.abs(pixelAt(turned, seam).g - pixelAt(asRecorded, seam).g);
+      expect(difference).toBeGreaterThan(0);
+      for (let tick = 1; tick <= 10; tick += 1) {
+        const nextPair = distinctGradientPair();
+        frames.push(...nextPair);
+        turnedMatching.present({
+          pair: { timestamp: seconds(2 * tick), frames: nextPair },
+          mediaTime: seconds(2 * tick),
+        });
+        await turnedMatching.settled();
+        difference = Math.abs(pixelAt(turned, seam).g - pixelAt(asRecorded, seam).g);
+        if (difference <= 2) break;
+      }
+      expect(difference).toBeLessThanOrEqual(2);
+    });
+
+    it('refuses a pose for a lens the setup does not have, with the index-out-of-range convention', () => {
+      const renderer = open();
+      expect(() => {
+        renderer.setLensPose(2, IDENTITY_MATRIX3);
+      }).toThrow(expect.objectContaining({ code: 'index-out-of-range' }));
+      expect(() => {
+        renderer.setLensPose(-1, IDENTITY_MATRIX3);
+      }).toThrow(expect.objectContaining({ code: 'index-out-of-range' }));
+    });
+
+    it('refuses a pose once disposed, with the disposed convention', () => {
+      const renderer = open();
+      renderer.dispose();
+      expect(() => {
+        renderer.setLensPose(0, IDENTITY_MATRIX3);
+      }).toThrow(/disposed/u);
+    });
+
+    it('keeps the new pose after a lost context is restored', async () => {
+      const renderer = open();
+      renderer.setViewMode('equirectangular');
+      presentRedAndBlue(renderer);
+      renderer.setLensPose(1, backLensFacingForward(setupAsRecorded(MULTI_TRACK)));
+      expect(pixelTowards(renderer, [0, 0, 1]).b).toBeGreaterThan(MIXED);
+      const canvas = canvases.at(-1);
+      const gl = canvas?.getContext('webgl2');
+      const loser = gl?.getExtension('WEBGL_lose_context');
+      if (!canvas || !loser) throw new Error('WEBGL_lose_context is unavailable');
+      const lost = eventOnce(canvas, 'webglcontextlost');
+      loser.loseContext();
+      await lost;
+      await afterNextTask();
+      const restored = eventOnce(canvas, 'webglcontextrestored');
+      loser.restoreContext();
+      await restored;
+      // Three rebuilds every program, but the shared uniform objects carry the refined pose:
+      // the redrawn standing frame still shows both lenses forward and nothing behind.
+      const ahead = pixelTowards(renderer, [0, 0, 1]);
+      expect(ahead.r).toBeGreaterThan(MIXED);
+      expect(ahead.b).toBeGreaterThan(MIXED);
+      const behind = pixelTowards(renderer, [0, 0, -1]);
+      expect(behind.r).toBeLessThan(DIM);
+      expect(behind.b).toBeLessThan(DIM);
+    });
   });
 
   it('matches the darker lens to the brighter one along the seam when gain matching is on', async () => {

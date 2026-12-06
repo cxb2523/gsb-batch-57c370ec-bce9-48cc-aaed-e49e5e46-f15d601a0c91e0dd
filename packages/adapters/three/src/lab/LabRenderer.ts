@@ -1,15 +1,9 @@
-import {
-  type Matrix3 as CoreMatrix3,
-  type SeamAlignment,
-  type SeamMismatchMeter,
-  type StitchingSetup,
-} from '@gyroview/core';
+import { type SeamAlignment, type SeamMismatchMeter, type StitchingSetup } from '@gyroview/core';
 
 import { LAB_SHADERS } from './labPrograms';
 import { applySeamAlignment, createSeamJoinUniforms, type SeamJoinUniforms } from './seamJoin';
 import { SeamMismatchPass } from './seamMismatch/SeamMismatchPass';
 import { openRendererParts, type RendererParts } from '../rendererParts';
-import { applyLensPose } from '../rendererUniforms';
 import { ThreeFrameRenderer, type ThreeFrameRendererOptions } from '../ThreeFrameRenderer';
 
 /**
@@ -34,16 +28,6 @@ export class LabRenderer extends ThreeFrameRenderer {
     const join = createSeamJoinUniforms();
     const pictures = { shaders: LAB_SHADERS, uniforms: { ...join } };
     return new this(openRendererParts(canvas, setup, { options, pictures }), canvas, join);
-  }
-
-  /**
-   * Replaces one lens's body-to-lens rotation for every picture and meter from now on. Redraws the
-   * frames on screen.
-   */
-  public setLensPose(lensIndex: number, rotation: CoreMatrix3): void {
-    this.ensureLive();
-    applyLensPose(this.uniforms, lensIndex, rotation);
-    this.redraw();
   }
 
   /**

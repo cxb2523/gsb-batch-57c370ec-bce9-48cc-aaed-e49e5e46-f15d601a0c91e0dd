@@ -33,6 +33,7 @@ import { SeamMeterPass } from './seamMeter/SeamMeterPass';
 import type { RenderCanvas } from './webglRenderer';
 import {
   applyLensGain,
+  applyLensPose,
   applyPicture,
   applyShaderSampling,
   applyStabilization,
@@ -122,6 +123,18 @@ export class ThreeFrameRenderer implements PictureRenderer<VideoFrame> {
     for (const [lensIndex, gain] of gains.entries()) {
       applyLensGain(this.parts.uniforms, lensIndex, gain);
     }
+    this.redraw();
+  }
+
+  /**
+   * Replaces one lens's body-to-lens rotation for every picture and the seam meters from now on,
+   * refining its mounting while the recording plays. The uniform is the one every pass shares, so
+   * the stitched views and the seam measurements turn together; the stabilization and the row
+   * corrections still act before it, in their order. Redraws the frames on screen.
+   */
+  public setLensPose(lensIndex: number, rotation: CoreMatrix3): void {
+    this.ensureLive();
+    applyLensPose(this.parts.uniforms, lensIndex, rotation);
     this.redraw();
   }
 
