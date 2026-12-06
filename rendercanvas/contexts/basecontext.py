@@ -120,8 +120,14 @@ class BaseContext:
             * 'format' is the pixel format of the bitmap, must be in ``present_info['formats']`` ("rgba-u8" is always supported).
             * 'encoding' is "array" if the bitmap is represented as a numpy array,
               or "jpeg" or "png" when the frame was encoded during present (as requested by the canvas).
-            * 'data' is a numpy array for "array" (contiguous, unless the "contiguous" present-param
-              is False, in which case it may be a strided view), or bytes for an encoded frame.
+            * 'data' is a numpy array for "array": a compact contiguous array by
+              default, or a strided view that keeps the 256-byte row alignment
+              when the encoding params contain ``keep256stride: True``.
+              For "jpeg"/"png" it is the encoded bytes.
+            * A frame that cannot be produced (unknown codec, invalid encoding
+              parameters, or an encoder error) is returned as
+              ``{"method": "fail", "message": ...}``; later frames must still
+              present normally.
         """
 
         # This is a stub

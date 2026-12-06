@@ -417,6 +417,204 @@ def test_wgpu_context_present_encoding_unknown(caplog):
 
 
 @pytest.mark.skipif(not can_use_wgpu_lib, reason="Needs wgpu lib")
+def test_wgpu_context_present_encoding_failure_recovery_and_close():
+    # A bad codec / bad encoder params make the frame return a "fail" result
+    # (through the real wgpu download path), leave the buffer unmapped, and the
+    # next good frame presents normally. Closing cleans up and is idempotent.
+    #
+    # Note: the BitmapContextToWgpuAndBackToBitmap harness drives the inner
+    # context through BitmapContextToScreen, which re-configures the inner
+    # context on every present (its _wgpu_context_is_configured flag is never
+    # set), so each frame gets a fresh downloader here. Buffer reuse across
+    # frames is covered by test_wgpu_bitmap_download.py and by the direct
+    # test_wgpu_bitmap_downloader_reuse_and_close_real below.
+    canvas = CanvasWithExplicitPresentInfo({"method": "bitmap", "formats": ["rgba-u8"]})
+    context = canvas.get_context(BitmapContextToWgpuAndBackToBitmap)
+    inner_context = context._wgpu_context
+
+    bitmap = get_test_bitmap(640, 480)
+    context.set_bitmap(bitmap)
+
+    # Establish a working array frame (this also configures the inner context
+    # and creates its texture/downloader via the outer roundtrip).
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["encoding"] == "array"
+    assert isinstance(result["data"], np.ndarray)
+    assert np.all(result["data"] == bitmap)
+
+    # Unknown codec -> fail result, no exception, buffer not stuck mapped.
+    inner_context._encoding_params["codec"] = "bogus"
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "fail"
+    assert "Unknown bitmap present encoding" in result["message"]
+    assert inner_context._downloader._buffer.map_state == "unmapped"
+
+    # Recover with a compact array frame.
+    inner_context._encoding_params.update(codec="array", keep256stride=False)
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["encoding"] == "array"
+    assert result["data"].flags.contiguous
+    assert np.all(result["data"] == bitmap)
+
+    # Invalid png level also yields fail, then a valid png frame works.
+    inner_context._encoding_params.update(codec="png", level=99)
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "fail"
+    assert inner_context._downloader._buffer.map_state == "unmapped"
+    inner_context._encoding_params.update(codec="png", level=6)
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["encoding"] == "png"
+    assert result["data"].startswith(b"\x89PNG")
+
+    # Closing the inner bitmap context releases texture + downloader. Repeated
+    # close (also via the outer context's unconfigure) must not raise.
+    inner_context._rc_close()
+    assert inner_context._texture is None
+    assert inner_context._downloader is None
+    inner_context._rc_close()
+    context._rc_close()  # outer closes the inner via unconfigure()
+    inner_context._rc_close()
+
+
+@pytest.mark.skipif(not can_use_wgpu_lib, reason="Needs wgpu lib")
+def test_wgpu_context_resize_releases_old_texture():
+    # Through the real wgpu roundtrip: resizing releases the old texture
+    # (native handle dropped) and creates a new one at the new size.
+    canvas = CanvasWithExplicitPresentInfo({"method": "bitmap", "formats": ["rgba-u8"]})
+    context = canvas.get_context(BitmapContextToWgpuAndBackToBitmap)
+    inner = context._wgpu_context
+
+    context.set_bitmap(get_test_bitmap(640, 480))
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    texture_big = inner._texture
+    assert texture_big is not None
+
+    # Resize to 640x470 via the inner's size hook (as canvas resize propagation
+    # would call set_physical_size).
+    inner.set_physical_size(640, 470)
+    context.set_bitmap(get_test_bitmap(640, 470))
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["data"].shape == (470, 640, 4)
+    assert inner._texture is not texture_big  # size changed -> new texture
+    # The old texture was released before creating the replacement.
+    assert texture_big._internal is None
+
+    # Drastic shrink to 50x50.
+    texture_mid = inner._texture
+    inner.set_physical_size(50, 50)
+    context.set_bitmap(get_test_bitmap(50, 50))
+    result = context._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["data"].shape == (50, 50, 4)
+    assert inner._texture is not texture_mid
+    assert texture_mid._internal is None
+
+    inner._rc_close()
+
+
+@pytest.mark.skipif(not can_use_wgpu_lib, reason="Needs wgpu lib")
+def test_wgpu_bitmap_downloader_reuse_and_close_real():
+    # Drive WgpuContextToBitmap directly with a single configure() (the real
+    # production wgpu-bitmap path): verify buffer reuse on same/near sizes,
+    # rebuild + release on drastic shrink, fail->recovery with the stable
+    # downloader, and full close cleanup on real wgpu objects.
+    import wgpu
+
+    device = wgpu.utils.get_default_device()
+    present_info = {
+        "method": "bitmap",
+        "formats": ["rgba-u8"],
+        "encoding": {"codec": "array"},
+    }
+    ctx = WgpuContextToBitmap(present_info)
+    ctx.configure(device=device, format="rgba8unorm")
+
+    def set_size(w, h):
+        ctx._rc_set_size_dict(
+            {
+                "physical_size": (w, h),
+                "native_pixel_ratio": 1.0,
+                "pixel_ratio": 1.0,
+                "logical_size": (float(w), float(h)),
+            }
+        )
+
+    def clear_texture(texture, color=(0.1, 0.2, 0.3, 1.0)):
+        encoder = device.create_command_encoder()
+        render_pass = encoder.begin_render_pass(
+            color_attachments=[
+                {
+                    "view": texture.create_view(),
+                    "clear_value": color,
+                    "load_op": wgpu.LoadOp.clear,
+                    "store_op": wgpu.StoreOp.store,
+                }
+            ]
+        )
+        render_pass.end()
+        device.queue.submit([encoder.finish()])
+
+    set_size(640, 480)
+    texture1 = ctx.get_current_texture()
+    clear_texture(texture1)
+
+    result = ctx._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert result["data"].shape == (480, 640, 4)
+    buffer1 = ctx._downloader._buffer
+    assert buffer1.map_state == "unmapped"
+
+    # Same size -> the same buffer is reused.
+    result = ctx._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert ctx._downloader._buffer is buffer1
+
+    # Small height fluctuation at the same width keeps the 256-aligned row
+    # stride and stays within the reuse band -> same buffer; old texture released.
+    set_size(640, 470)
+    texture2 = ctx.get_current_texture()
+    assert texture2 is not texture1
+    assert texture1._internal is None
+    result = ctx._rc_present(force_sync=True)
+    assert result["data"].shape == (470, 640, 4)
+    assert ctx._downloader._buffer is buffer1
+
+    # Drastic shrink (>half) -> compact buffer rebuilt, old one released.
+    set_size(50, 50)
+    texture3 = ctx.get_current_texture()
+    assert texture2._internal is None
+    result = ctx._rc_present(force_sync=True)
+    assert result["data"].shape == (50, 50, 4)
+    buffer3 = ctx._downloader._buffer
+    assert buffer3 is not buffer1
+    assert buffer1._internal is None
+
+    # Bad codec -> fail, mapping released; recovery uses the stable buffer.
+    ctx._encoding_params["codec"] = "bogus"
+    result = ctx._rc_present(force_sync=True)
+    assert result["method"] == "fail"
+    assert "Unknown bitmap present encoding" in result["message"]
+    assert ctx._downloader._buffer.map_state == "unmapped"
+    ctx._encoding_params["codec"] = "array"
+    result = ctx._rc_present(force_sync=True)
+    assert result["method"] == "bitmap"
+    assert ctx._downloader._buffer is buffer3
+
+    # Close releases buffer + texture and is idempotent.
+    ctx._rc_close()
+    assert ctx._texture is None
+    assert ctx._downloader is None
+    assert buffer3._internal is None
+    assert texture3._internal is None
+    ctx._rc_close()
+
+
+@pytest.mark.skipif(not can_use_wgpu_lib, reason="Needs wgpu lib")
 def test_wgpu_context():
     # Create canvas and attach our special adapter canvas
     canvas = ManualOffscreenRenderCanvas()
