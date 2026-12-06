@@ -1,0 +1,8 @@
+node_modules/
+packages/controls/build
+packages/core/build
+packages/geometries/build
+packages/postprocessing/build
+packages/physics/build
+site/
+dev/
