@@ -145,7 +145,7 @@ and `uniform` / `variant` properties through `.value`. Variant changes can rebui
 
 | Property | Kind | Default | Description |
 | --- | --- | --- | --- |
-| `resolutionScale` | plain | `1` | AO resolution relative to the drawing buffer. |
+| `resolutionScale` | plain | `1` | AO resolution relative to the drawing buffer. Assigning it at runtime resizes the AO targets and depth MIPs in place. |
 | `sliceCount` | variant | `2` | Slices per pixel (1–8). |
 | `stepCount` | variant | `8` | Steps per direction (1–32); up to `sliceCount × stepCount × 2` samples per pixel. |
 | `radius` | uniform | `3` | Sampling radius control; screen-relative by default, world-space when `useScreenSpaceSampling` is false. |

@@ -59,6 +59,11 @@ export default class GTVBAONode extends Node<"vec4"> {
   useDepthMips: GTVBAOVariantValue<boolean>;
   debugMode: GTVBAOVariantValue<number>;
   useTemporalFiltering: boolean;
+  /**
+   * AO resolution relative to the drawing buffer. Assigning it resizes the AO
+   * targets and the depth MIP chain to the current canvas in place; the shader
+   * variant and material cache are unaffected.
+   */
   resolutionScale: number;
   useDepthAwareUpsample: boolean;
   upsampleJitter: number;

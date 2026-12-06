@@ -27,6 +27,12 @@ const _size = /*@__PURE__*/ new Vector2();
 const _temporalRotations = [ 60, 300, 180, 240, 120, 0 ];
 const _spatialOffsets = [ 0, 0.5, 0.25, 0.75 ];
 const MATERIAL_CACHE_LIMIT = 8;
+// The AO resolution is a runtime, uniform-driven input: a scale change resizes
+// the targets and the depth MIP chain but never changes the shader variant.
+const normalizeGtvbaoResolutionScale = ( value, fallback = 1 ) => {
+	const nextValue = Number( value );
+	return Number.isFinite( nextValue ) && nextValue > 0 ? nextValue : fallback;
+};
 let _rendererState;
 class GTVBAONode extends GTVBAONodeBase {
 	static get type() {
@@ -58,12 +64,19 @@ class GTVBAONode extends GTVBAONodeBase {
 			options.debugMode ?? 0,
 			normalizeInt( GTVBAO_VARIANT_LIMITS.debugMode ),
 			{
+				// Rebuild only when the AO shader variant changes; raw AO shares shader
+				// 0. Every transition that flips the active target between the AO and
+				// debug render targets must notify, so the target is resized and its
+				// texture republished even when the shader is reused.
 				shouldRebuild: ( previousValue, nextValue ) => getGtvbaoDebugVariantKey( previousValue ) !== getGtvbaoDebugVariantKey( nextValue ),
 				shouldNotify: ( previousValue, nextValue ) => isGtvbaoDebugEnabled( previousValue ) !== isGtvbaoDebugEnabled( nextValue ) || getGtvbaoDebugVariantKey( previousValue ) !== getGtvbaoDebugVariantKey( nextValue )
 			}
 		);
 		this.useTemporalFiltering = options.useTemporalFiltering ?? true;
-		this.resolutionScale = options.resolutionScale ?? 1;
+		// Private storage + accessor: changing the scale must synchronize the
+		// targets, the depth MIP chain and the upsample gate even when the drawing
+		// buffer itself did not change.
+		this._resolutionScale = normalizeGtvbaoResolutionScale( options.resolutionScale ?? 1 );
 		// Consumers built through createDepthAwareAo upsample the reduced-resolution
 		// AO by depth; the uniform gates it per frame, since it needs the linear-depth
 		// MIPs and does nothing useful at full resolution.
@@ -110,6 +123,24 @@ class GTVBAONode extends GTVBAONodeBase {
 		// runs at AO resolution (its radius is in AO texels) before the bilinear upscale.
 		this._textureNode = passTexture( this, this._getActiveRenderTarget().texture );
 		this._lastSize = { aoWidth: 0, aoHeight: 0, projectionScale: - 1, targetIsDebug: null };
+		// The drawing buffer reported by the last setSize(), so a variant or scale
+		// change between frames can resynchronize the targets without waiting for
+		// the next updateBefore().
+		this._canvasWidth = 0;
+		this._canvasHeight = 0;
+		this._disposed = false;
+	}
+	get resolutionScale() {
+		return this._resolutionScale;
+	}
+	set resolutionScale( value ) {
+		const nextValue = normalizeGtvbaoResolutionScale( value, this._resolutionScale );
+		if ( nextValue === this._resolutionScale ) return;
+		this._resolutionScale = nextValue;
+		// A scale change is uniform-driven: resize the targets and the depth MIP
+		// chain in place, refresh the upsample gate, but leave the shader variant
+		// (and therefore the consumers' pipeline) alone.
+		this._syncRenderState();
 	}
 	setVariantChangeCallback( callback ) {
 		this._onVariantChange = callback;
@@ -129,9 +160,12 @@ class GTVBAONode extends GTVBAONodeBase {
 		}
 	}
 	_markVariantDirty( rebuildMaterial = true ) {
-		// Publish the selected format before consumers rebuild: r186 infers float
-		// for RedFormat and vec4 for RGBAFormat when compiling texture samples.
-		this._textureNode.value = this._getActiveRenderTarget().texture;
+		if ( this._disposed ) return;
+		// A variant change can flip the active target (debug mode) or toggle the
+		// depth MIP chain and the upsample flag. Synchronize the targets before
+		// publishing the selected format, since r186 infers float for RedFormat
+		// and vec4 for RGBAFormat when compiling texture samples.
+		this._syncRenderState();
 		if ( this._variantBatchDepth > 0 ) {
 			this._batchedVariantNotify = true;
 			this._batchedVariantRebuild ||= rebuildMaterial;
@@ -142,6 +176,17 @@ class GTVBAONode extends GTVBAONodeBase {
 			this._refreshMaterialFragmentNode();
 		}
 		if ( this._onVariantChange !== null ) this._onVariantChange();
+	}
+	_syncRenderState() {
+		if ( this._disposed ) return;
+		const target = this._getActiveRenderTarget();
+		// Publish the selected texture first so consumers rebuilding in the same
+		// turn see the correct format.
+		this._textureNode.value = target.texture;
+		if ( this._canvasWidth > 0 && this._canvasHeight > 0 ) this.setSize( this._canvasWidth, this._canvasHeight );
+		// The upsample uniform is otherwise refreshed per frame; update it now so a
+		// consumer rebuilt between frames does not read a stale gate.
+		this._upsampleEnabled.value = this.isDepthAwareUpsampleActive() ? 1 : 0;
 	}
 	_refreshMaterialFragmentNode() {
 		if ( this._fragmentContext === null ) {
@@ -204,10 +249,15 @@ class GTVBAONode extends GTVBAONodeBase {
 		return this.useDepthAwareUpsample && this.useDepthMips.value && this.resolutionScale < 1;
 	}
 	setSize( width, height ) {
+		this._canvasWidth = width;
+		this._canvasHeight = height;
 		const renderTarget = this._getActiveRenderTarget();
 		const targetIsDebug = renderTarget === this._debugRenderTarget;
 		const aoWidth = Math.max( 1, Math.round( width * this.resolutionScale ) );
 		const aoHeight = Math.max( 1, Math.round( height * this.resolutionScale ) );
+		// Depth MIPs are rebuilt at the current AO resolution whenever they are on,
+		// and released (back to 1x1 placeholders) whenever they are off. The
+		// prefilter dedupes on its own size, so a no-op frame allocates nothing.
 		if ( this.useDepthMips.value ) this._depthPrefilter.setSize( aoWidth, aoHeight, width, height );
 		else this._depthPrefilter.release();
 		const projectionScale = this._camera.projectionMatrix.elements[ 5 ];
@@ -217,12 +267,20 @@ class GTVBAONode extends GTVBAONodeBase {
 			last.aoHeight === aoHeight &&
 			last.projectionScale === projectionScale &&
 			last.targetIsDebug === targetIsDebug
-		) return;
+		) {
+			// The uniforms being just updated by the same computed values keeps them
+			// current without touching the targets.
+			this._resolution.value.set( aoWidth, aoHeight );
+			this._halfProjScale.value = aoHeight * projectionScale * 0.25;
+			return;
+		}
 		last.aoWidth = aoWidth;
 		last.aoHeight = aoHeight;
 		last.projectionScale = projectionScale;
 		last.targetIsDebug = targetIsDebug;
 		this._resolution.value.set( aoWidth, aoHeight );
+		// Re-entering the active state always reallocates at the current size: a
+		// target shrunk to 1x1 is rebuilt here, never reused at its old dimensions.
 		renderTarget.setSize( aoWidth, aoHeight );
 		const inactiveRenderTarget = targetIsDebug ? this._aoRenderTarget : this._debugRenderTarget;
 		if ( inactiveRenderTarget.width !== 1 || inactiveRenderTarget.height !== 1 ) inactiveRenderTarget.setSize( 1, 1 );
@@ -242,6 +300,8 @@ class GTVBAONode extends GTVBAONodeBase {
 			this._temporalOffset.value = 1;
 		}
 		if ( this.useDepthMips.value ) this._depthPrefilter.compute( renderer );
+		// The uniform may still hold a stale value if the gate changed without a
+		// variant notification (resolutionScale, useDepthAwareUpsample, ...).
 		this._upsampleEnabled.value = this.isDepthAwareUpsampleActive() ? 1 : 0;
 		const jitterActive = this.useTemporalFiltering === true && this.isDepthAwareUpsampleActive();
 		this._upsampleJitter.value = jitterActive ? this.upsampleJitter : 0;
@@ -261,13 +321,21 @@ class GTVBAONode extends GTVBAONodeBase {
 		this._logarithmicDepthBuffer = builder.renderer.logarithmicDepthBuffer === true && ! this._isOrthographicCamera;
 		this._depthPrefilter.setLogarithmicDepthBuffer( this._logarithmicDepthBuffer );
 		this._fragmentContext = builder.getSharedContext();
+		// Re-entering the pipeline must not reuse a target left at 1x1; the
+		// per-frame setSize rebuilds it, and refreshing the gate here keeps the
+		// first frame from sampling a stale upsample flag.
+		this._upsampleEnabled.value = this.isDepthAwareUpsampleActive() ? 1 : 0;
 		this._refreshMaterialFragmentNode();
 		return this._textureNode;
 	}
 	dispose() {
+		if ( this._disposed ) return;
+		this._disposed = true;
 		this._depthPrefilter.dispose();
 		this._aoRenderTarget.dispose();
 		this._debugRenderTarget.dispose();
+		// _material may be a view onto a cached entry, or a placeholder not yet
+		// inserted into _materials; the Set makes each material disposed once.
 		const materials = new Set( this._materials.values() );
 		materials.add( this._material );
 		for ( const material of materials ) material.dispose();

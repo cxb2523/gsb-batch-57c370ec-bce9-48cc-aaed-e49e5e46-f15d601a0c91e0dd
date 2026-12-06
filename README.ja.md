@@ -145,7 +145,7 @@ pipeline.outputNode = scenePass;
 
 | プロパティ | 種別 | 既定値 | 説明 |
 | --- | --- | --- | --- |
-| `resolutionScale` | plain | `1` | 描画バッファに対する AO の解像度倍率。 |
+| `resolutionScale` | plain | `1` | 描画バッファに対する AO の解像度倍率。実行時に変更すると AO の描画先と深度 MIP をその場で再確保する。 |
 | `sliceCount` | variant | `2` | ピクセルあたりのスライス数 (1〜8)。 |
 | `stepCount` | variant | `8` | 方向あたりのステップ数 (1〜32)。ピクセルあたり最大 `sliceCount × stepCount × 2` サンプル。 |
 | `radius` | uniform | `3` | サンプリング半径の調整値。既定では画面相対、`useScreenSpaceSampling` が false の場合はワールド空間。 |
