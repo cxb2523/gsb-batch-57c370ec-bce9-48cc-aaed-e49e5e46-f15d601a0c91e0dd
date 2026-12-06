@@ -30,6 +30,12 @@ class Composer {
         this.renderer.setSize(width, height);
         this.read.setSize(width, height);
         this.write.setSize(width, height);
+
+        // keep the shadow map render target, its camera and shadow matrix
+        // in sync with the canvas and ping-pong buffers
+        if (this.renderer.shadowmap) {
+            this.renderer.shadowmap.setSize(width, height);
+        }
     }
 
     setRatio(ratio) {

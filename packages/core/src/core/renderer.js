@@ -145,6 +145,7 @@ class Renderer {
 
         // shadows
         this.shadowmap = new ShadowMapRenderer();
+        this.renderingShadowMap = false;
     }
 
     setSize(width, height) {
@@ -311,6 +312,12 @@ class Renderer {
 
         const gl = getContext();
 
+        // When rendering into the shadow map target its depth texture is
+        // the active depth attachment. Materials must not sample that same
+        // texture in this pass (that would form a texture feedback loop and
+        // make drawElements fail with INVALID_OPERATION).
+        this.renderingShadowMap = renderTarget === this.shadowmap.rt;
+
         gl.bindFramebuffer(gl.FRAMEBUFFER, renderTarget.frameBuffer);
 
         gl.viewport(0, 0, renderTarget.width, renderTarget.height);
@@ -323,6 +330,8 @@ class Renderer {
         gl.bindTexture(gl.TEXTURE_2D, null);
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+
+        this.renderingShadowMap = false;
     }
 
     render(scene, camera) {
@@ -511,12 +520,17 @@ class Renderer {
                 0,
             ];
             object.uniforms.localClipPlane0.value = object.clipping.planes[0];
-            object.uniforms.localClipPlane1.value = object.clipping.planes[0];
-            object.uniforms.localClipPlane2.value = object.clipping.planes[0];
+            object.uniforms.localClipPlane1.value = object.clipping.planes[1];
+            object.uniforms.localClipPlane2.value = object.clipping.planes[2];
         }
 
         // test SHADOW
-        object.uniforms.shadowMap.value = this.shadowmap.rt.depthTexture;
+        // While the shadow map itself is being rendered its depth texture is
+        // the framebuffer depth attachment, so bind a neutral texture for
+        // the shadow sampler instead of sampling the attached texture.
+        object.uniforms.shadowMap.value = this.renderingShadowMap
+            ? null
+            : this.shadowmap.rt.depthTexture;
         object.uniforms.shadowMatrix.value = this.shadowmap.matrices.shadow;
         object.uniforms.shadowNear.value = this.shadowmap.camera.near;
         object.uniforms.shadowFar.value = this.shadowmap.camera.far;

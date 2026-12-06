@@ -46,7 +46,44 @@ class ShadowMapRenderer {
 
         this.camera = new Orthographic();
         this.camera.position.z = 1; // TODO: remove this when fix lookAt bug on gl-matrix
+        this.updateCameraMatrix(this.width, this.height);
         this.setLightOrigin(props.light || vec3.fromValues(100, 250, 500));
+    }
+
+    /**
+     * Updates the orthographic shadow camera projection so its frustum
+     * aspect matches the shadow render target dimensions. The square
+     * defaults (left/right/top/bottom = +/-1) are preserved for square
+     * targets; non-square targets scale the horizontal extent instead of
+     * stretching shadow coordinates.
+     */
+    updateCameraMatrix(width = this.width, height = this.height) {
+        const aspect = width / height;
+        const halfHeight = (this.camera.top - this.camera.bottom) / 2;
+        const centerY = (this.camera.top + this.camera.bottom) / 2;
+
+        this.camera.left = -halfHeight * aspect;
+        this.camera.right = halfHeight * aspect;
+        this.camera.bottom = centerY - halfHeight;
+        this.camera.top = centerY + halfHeight;
+
+        this.camera.updateCameraMatrix();
+    }
+
+    /**
+     * Resizes the shadow map render target and keeps the shadow camera
+     * projection and shadow matrix on the same size rhythm as the rest of
+     * the post-processing chain. The shadow matrix is recomputed from the
+     * current light origin so shadow coordinates do not drift after a
+     * resize.
+     */
+    setSize(width, height) {
+        this.width = width;
+        this.height = height;
+
+        this.rt.setSize(width, height);
+        this.updateCameraMatrix(width, height);
+        this.setLightOrigin(this.camera.position.data);
     }
 
     // move the camera to the light position

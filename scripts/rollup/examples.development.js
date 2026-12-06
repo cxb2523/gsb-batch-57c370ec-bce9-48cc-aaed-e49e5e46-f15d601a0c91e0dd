@@ -10,9 +10,14 @@ import html from './rollup-plugins/html';
 // look through all files on the src folder
 const SRC = path.join(process.cwd(), 'src');
 const DEV = path.join(process.cwd(), 'dev');
+// glob returns posix-style paths even on Windows; normalize separators so
+// the relative path segments below are parsed correctly on every platform
+const toPosix = (value) => value.replace(/\\/g, '/');
+const SRC_POSIX = toPosix(SRC);
+const relParts = (entry) => toPosix(entry).replace(SRC_POSIX, '').split('/');
 
 const files = glob.sync(path.join(SRC, '**/*.js')).filter((entry) => {
-    const temp = entry.replace(SRC, '').split('/');
+    const temp = relParts(entry);
 
     // entry point can only be src/EXAMPLE_NAME/index.js,
     if (temp[2] === 'index.js') {
@@ -23,7 +28,7 @@ const files = glob.sync(path.join(SRC, '**/*.js')).filter((entry) => {
 });
 
 const examples = files.map((entry) => {
-    const temp = entry.replace(SRC, '').split('/');
+    const temp = relParts(entry);
     const name = temp[1];
 
     return {
@@ -37,7 +42,7 @@ const examples = files.map((entry) => {
 // 2)
 // create a rollup config for each example
 const configs = files.map((entry) => {
-    const temp = entry.replace(SRC, '').split('/');
+    const temp = relParts(entry);
     const name = temp[1];
 
     const setup = {
