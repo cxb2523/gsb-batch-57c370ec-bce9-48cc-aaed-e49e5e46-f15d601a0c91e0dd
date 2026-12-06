@@ -278,7 +278,9 @@ function drawBlocks(
 
   // Only the part of the grid that holds anything: a small drawing on a
   // zoomed-out screen would otherwise pay for a screen-sized blit of mostly
-  // transparent pixels.
+  // transparent pixels. The image's origin goes to (0, 0) and only the
+  // dirty rectangle is copied, so the filled range lands at its own grid
+  // position — exactly the rectangle the drawImage below reads back.
   blockCtx!.putImageData(
     image,
     0,

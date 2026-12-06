@@ -57,6 +57,7 @@ const INITIAL_BRUSH = '❤️'
 export class Editor {
   private readonly camera: Camera = createCamera()
   private readonly canvas: HTMLCanvasElement
+  private readonly container: HTMLElement
   private readonly ctx: CanvasRenderingContext2D
   private readonly history = new History()
   private readonly listeners = new Set<() => void>()
@@ -85,6 +86,7 @@ export class Editor {
 
   constructor(container: HTMLElement, options?: { theme?: Partial<Theme> }) {
     this.theme = { ...DEFAULT_THEME, ...options?.theme }
+    this.container = container
 
     this.canvas = document.createElement('canvas')
     this.canvas.style.display = 'block'
@@ -146,7 +148,7 @@ export class Editor {
       onZoom: (factor, px, py) => this.zoomBy(factor, px, py),
     })
 
-    this.resizeObserver = new ResizeObserver(() => this.resize(container))
+    this.resizeObserver = new ResizeObserver(() => this.resize(this.container))
     this.resizeObserver.observe(container)
     this.resize(container)
     this.scheduleFrame()
@@ -415,9 +417,18 @@ export class Editor {
   /**
    * One draw per frame regardless of how many pointer events arrived. A fast
    * drag fires far more often than the display refreshes.
+   *
+   * The device pixel ratio is polled here because no event reliably reports
+   * it: the ResizeObserver only fires on a size change, and dragging the
+   * window to a display with a different ratio need not resize anything.
+   * Catching the change before the draw below is what keeps the frame a
+   * function of the current state — the new atlas is built inside `resize`
+   * and is the only one this frame's draw calls can reach.
    */
   private scheduleFrame(): void {
     this.frame = requestAnimationFrame(() => {
+      if (deviceRatio() !== this.dpr) this.resize(this.container)
+
       if (this.dirty) {
         this.dirty = false
         this.draw()

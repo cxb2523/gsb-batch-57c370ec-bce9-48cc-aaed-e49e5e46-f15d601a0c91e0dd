@@ -137,6 +137,20 @@ describe('GlyphAtlas', () => {
     expect(instance.get('❤️', 32)).not.toBe(before)
   })
 
+  it('recomputes the average colour after clear', () => {
+    const instance = atlas()
+    const before = instance.averageColorRgb('❤️')
+
+    instance.clear()
+
+    // A fresh tuple from a fresh rasterisation, not the cached entry — but
+    // the same colour, the glyph not having changed.
+    const after = instance.averageColorRgb('❤️')
+
+    expect(after).not.toBe(before)
+    expect(after).toEqual(before)
+  })
+
   it('scales the buffer by the device pixel ratio', () => {
     const step = nearestAtlasStep(32)
     const buffer = new GlyphAtlas(2, DEFAULT_THEME.fontStack).get(

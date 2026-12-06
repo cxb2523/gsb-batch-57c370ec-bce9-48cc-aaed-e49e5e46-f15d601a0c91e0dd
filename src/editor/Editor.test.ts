@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { GlyphAtlas } from '../render/glyphAtlas'
+
 import { DEFAULT_THEME } from '../render/theme'
 import { Editor } from './Editor'
 
@@ -524,6 +526,39 @@ describe('editor input edge cases', () => {
       editor.destroy()
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+
+  it('rebuilds the glyph atlas when the device pixel ratio changes', async () => {
+    const { canvas, container, editor } = mount()
+    const internals = editor as unknown as { atlas: GlyphAtlas }
+
+    // Let the initial ResizeObserver callback settle first: it fires
+    // asynchronously after mount and would otherwise rebuild the atlas
+    // itself, hiding the defect this test looks for.
+    await new Promise(resolve => setTimeout(resolve, 50))
+
+    const oldAtlas = internals.atlas
+    const oldGet = vi.spyOn(oldAtlas, 'get')
+
+    vi.stubGlobal('devicePixelRatio', 2)
+    try {
+      // The next frame picks the ratio up: a new atlas, and a canvas buffer
+      // resized to match.
+      await expect.poll(() => internals.atlas).not.toBe(oldAtlas)
+      expect(canvas.width).toBe(Math.round(container.clientWidth * 2))
+
+      // Drawing goes through the new atlas; the old one is no longer
+      // referenced by any draw call.
+      const newGet = vi.spyOn(internals.atlas, 'get')
+
+      tap(canvas, 5, 5)
+
+      await expect.poll(() => newGet.mock.calls.length).toBeGreaterThan(0)
+      expect(oldGet).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+      editor.destroy()
     }
   })
 })

@@ -15,6 +15,33 @@ function bytes(ctx: CanvasRenderingContext2D) {
   return Array.from(ctx.getImageData(0, 0, WIDTH, HEIGHT).data)
 }
 
+/** Counts the drawing calls a frame makes, as drawBudget.test.ts does. */
+function counting(ctx: CanvasRenderingContext2D) {
+  const counts = { drawImage: 0, fillRect: 0 }
+
+  const proxy = new Proxy(ctx, {
+    get(target, prop) {
+      const value = Reflect.get(target, prop, target)
+
+      if (typeof value !== 'function') return value
+
+      return (...args: unknown[]) => {
+        if (prop === 'drawImage') counts.drawImage++
+        if (prop === 'fillRect') counts.fillRect++
+
+        return (value as (...a: unknown[]) => unknown).apply(target, args)
+      }
+    },
+    set(target, prop, value) {
+      Reflect.set(target, prop, value, target)
+
+      return true
+    },
+  })
+
+  return { counts, ctx: proxy }
+}
+
 function options(overrides: Partial<RenderOptions> = {}): RenderOptions {
   return {
     atlas: new GlyphAtlas(1, DEFAULT_THEME.fontStack),
@@ -274,6 +301,147 @@ describe('renderScene', () => {
     expect(() =>
       renderScene(ctx, new Scene(), options({ height: 0, width: 0 })),
     ).not.toThrow()
+  })
+
+  it('draws blocks at their grid position and carries nothing between frames', () => {
+    const atlas = new GlyphAtlas(1, DEFAULT_THEME.fontStack)
+    const camera = createCamera()
+
+    // 3px cells: below the block threshold, two cells per block.
+    camera.zoom = 3 / DEFAULT_THEME.baseCellSize
+
+    const ctx = surface()
+    const first = new Scene()
+
+    for (let y = 0; y < 4; y++) {
+      for (let x = 0; x < 4; x++) {
+        first.writeCell(x, y, '❤️')
+      }
+    }
+
+    renderScene(ctx, first, options({ atlas, camera }))
+
+    // The next frame draws somewhere else entirely, on the same surface.
+    // Its filled block range no longer starts at the buffer origin, which
+    // is where a reused buffer shows last frame's pixels — or nothing.
+    const second = new Scene()
+
+    for (let y = 10; y < 14; y++) {
+      for (let x = 10; x < 14; x++) {
+        second.writeCell(x, y, '🌊')
+      }
+    }
+
+    renderScene(ctx, second, options({ atlas, camera }))
+
+    const [r, g, b] = atlas.averageColorRgb('🌊')
+
+    // Cells 10..13 sit in block columns 5..6, so the blit covers screen
+    // pixels 30..42 in both axes — there, not at the buffer origin.
+    expect(pixel(ctx, 31, 31)).toEqual([r, g, b, 255])
+    // And the first frame's blocks are gone, not left behind.
+    expect(pixel(ctx, 1, 1)).toEqual([255, 255, 255, 255])
+  })
+
+  it('rebuilds the block buffer when the viewport changes the grid size', () => {
+    const atlas = new GlyphAtlas(1, DEFAULT_THEME.fontStack)
+    const camera = createCamera()
+
+    camera.zoom = 3 / DEFAULT_THEME.baseCellSize
+
+    const scene = new Scene()
+
+    for (let y = 10; y < 14; y++) {
+      for (let x = 10; x < 14; x++) {
+        scene.writeCell(x, y, '🌊')
+      }
+    }
+
+    const ctx = surface()
+
+    // A small viewport sizes the block grid one way, the full one another;
+    // the second frame must not reuse a buffer shaped for the first.
+    renderScene(ctx, scene, options({ atlas, camera, height: 60, width: 60 }))
+    renderScene(ctx, scene, options({ atlas, camera }))
+
+    const reference = surface()
+
+    renderScene(reference, scene, options({ atlas, camera }))
+
+    expect(bytes(ctx)).toEqual(bytes(reference))
+  })
+})
+
+describe('level of detail at the thresholds', () => {
+  it('draws a glyph at exactly the colour threshold', () => {
+    const theme = {
+      ...DEFAULT_THEME,
+      baseCellSize: DEFAULT_THEME.colorLodThresholdPx,
+    }
+    const scene = new Scene()
+
+    scene.writeCell(0, 0, '❤️')
+
+    const { counts, ctx } = counting(surface())
+
+    renderScene(ctx, scene, options({ theme }))
+
+    // One drawImage for the glyph; the colour level would be a fillRect.
+    expect(counts.drawImage).toBe(1)
+  })
+
+  it('fills average colour just below the colour threshold', () => {
+    const theme = {
+      ...DEFAULT_THEME,
+      baseCellSize: DEFAULT_THEME.colorLodThresholdPx - 1,
+    }
+    const scene = new Scene()
+
+    scene.writeCell(0, 0, '❤️')
+
+    const { counts, ctx } = counting(surface())
+
+    renderScene(ctx, scene, options({ theme }))
+
+    // Background plus one colour fill, and no glyph rasterisation.
+    expect(counts.drawImage).toBe(0)
+    expect(counts.fillRect).toBe(2)
+  })
+
+  it('fills average colour at exactly the block threshold', () => {
+    const theme = {
+      ...DEFAULT_THEME,
+      baseCellSize: DEFAULT_THEME.blockLodThresholdPx,
+    }
+    const scene = new Scene()
+
+    scene.writeCell(0, 0, '❤️')
+
+    const { counts, ctx } = counting(surface())
+
+    renderScene(ctx, scene, options({ theme }))
+
+    // The richer level keeps the threshold itself: no block blit.
+    expect(counts.drawImage).toBe(0)
+    expect(counts.fillRect).toBe(2)
+  })
+
+  it('merges cells into one block blit just below the block threshold', () => {
+    const theme = {
+      ...DEFAULT_THEME,
+      baseCellSize: DEFAULT_THEME.blockLodThresholdPx - 1,
+    }
+    const scene = new Scene()
+
+    scene.writeCell(0, 0, '❤️')
+
+    const { counts, ctx } = counting(surface())
+
+    renderScene(ctx, scene, options({ theme }))
+
+    // The whole frame is one scaled blit of the block buffer.
+    expect(counts.drawImage).toBe(1)
+    expect(counts.fillRect).toBe(1)
   })
 })
 
