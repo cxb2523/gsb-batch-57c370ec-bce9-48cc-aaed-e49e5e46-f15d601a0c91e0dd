@@ -26,97 +26,36 @@
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <script>
 // -- https://xemantic.github.io/shader-web-background/
-const shaderWebBackground={};(()=>{'use strict';const t=(a,b)=>{b.initHalfFloatRGBATexture(b.width,b.height);a.texParameteri(a.TEXTURE_2D,
-a.TEXTURE_MIN_FILTER,a.LINEAR);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MAG_FILTER,
-a.LINEAR);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_S,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,
-a.TEXTURE_WRAP_T,a.CLAMP_TO_EDGE)},x=(a,b)=>{console.warn("shader-web-background cannot shade, adding fallback CSS classes");
-document.documentElement.classList.add("shader-web-background-fallback");b.classList.add("shader-web-background-fallback");
-if(a instanceof shaderWebBackground.GlError)console.warn("Not sufficient WebGL support:",
-a);else throw a;};
-function y(a,b){if(!a)throw new shaderWebBackground.ConfigError(b);}
-function z(a){y(a instanceof HTMLCanvasElement,"config.canvas must be instance of canvas");
-return a}
-function A(){const a=document.createElement("canvas"),b=a.style;a.id="shader-web-background";b.width=
-"100vw";b.height="100vh";b.position="fixed";b.top="0";b.left="0";b.zIndex=-9999;return a}
-function B(a,b,c){y(a instanceof HTMLScriptElement&&a.type===b,'Shader source element of id "'+
-c+'" should be of type: <script type="'+(b+'" id="'+c+'">'))}
-function D(a){const b=document.getElementById(a);y(b,'Missing shader source: <script type="x-shader/x-fragment" id="'+
-(a+'">'));B(b,"x-shader/x-fragment",a);return b.text}
-function E(a){a+="Vertex";const b=document.getElementById(a);return b?(B(b,"x-shader/x-vertex",
-a),b.text):"attribute vec2 V;void main(){gl_Position=vec4(V,0,1);}"}
-function F(a,b){"loading"!==document.readyState?b():window.addEventListener(a,b)}
-class G{constructor(a,b,c,d){this.g=c;const l=a.gl;this.h=()=>{for(const f of d)f.u(l,
-f.location,b)};this.i=()=>{var f=c.v,h=a.gl;h.bindBuffer(h.ARRAY_BUFFER,a.j);h.enableVertexAttribArray(f);
-h.vertexAttribPointer(f,2,h.FLOAT,!1,0,0);h.drawArrays(h.TRIANGLE_STRIP,0,4);h.disableVertexAttribArray(f);
-h.bindBuffer(h.ARRAY_BUFFER,null);f=a.gl;for(h=0;h<a.g;h++)f.activeTexture(f.TEXTURE0+
-h),f.bindTexture(f.TEXTURE_2D,null);a.g=0}}}
-function H(a){var b={antialias:!1,depth:!1,alpha:!1};try{return new I(a,b)}catch(c){throw new shaderWebBackground.GlError(c.message);
-}}
-function J(a,b,c,d,l,f){function h(e,m,n){try{{var k=p;const q=k.gl,P=K(k,e,q.VERTEX_SHADER,m),
-Q=K(k,e,q.FRAGMENT_SHADER,n),v=q.createProgram();q.attachShader(v,P);q.attachShader(v,
-Q);q.linkProgram(v);var r=v}return r}catch(q){throw new shaderWebBackground.ConfigError(q.message);
-}}const p=H(a),w=[],g={gl:p.gl,canvas:a,width:0,height:0,cssPixelRatio:0,cssWidth:0,
-cssHeight:0,isOverShader:(e,m)=>{const n=a.getBoundingClientRect();return e>=n.left&&
-e<=n.right&&m>=n.top&&m<=n.bottom},toShaderX:e=>(e-a.getBoundingClientRect().left)*
-g.cssPixelRatio+.5,toShaderY:e=>a.height-(e-a.getBoundingClientRect().top)*g.cssPixelRatio-
-.5,s:()=>g.cssWidth!==a.clientWidth||g.cssHeight!==a.clientHeight?(g.resize(),!0):
-!1,resize:()=>{const e=window.devicePixelRatio||1,m=a.clientWidth,n=a.clientHeight,
-k=Math.floor(m*e),r=Math.floor(n*e);a.width=k;a.height=r;g.width=k;g.height=r;g.cssPixelRatio=
-e;g.cssWidth=m;g.cssHeight=n;p.gl.viewport(0,0,p.canvas.width,p.canvas.height);for(const q of w)q.g.l(k,
-r)},texture:(e,m)=>{{var n=p;const k=n.gl;m=m instanceof L?m.g:m;k.activeTexture(k.TEXTURE0+
-n.g);k.bindTexture(k.TEXTURE_2D,m);k.uniform1i(e,n.g++)}},buffers:{},initHalfFloatRGBATexture:(e,
-m)=>{p.h.g(e,m)}},R=Object.keys(b).length-1;let S=0;for(const e in b){if(S++<R){const k=
-b[e].texture||t;g.buffers[e]=M(p,()=>{k(p.gl,g)})}const m=N(p,h(e,E(e),D(e)),g.buffers[e]),
-n=b[e].uniforms||{};var u=Object.keys(n);for(const k of m.m)y(n[k.name],'No configuration for uniform "'+
-k.name+'" defined in shader "'+e+'"'),u=u.filter(r=>r!==k.name);0!==u.length&&console.warn('Extra uniforms configured for shader "'+
-e+'", which are not present in the shader code - might have been removed by GLSL compiler if not used: '+
-u.join(", "));u=m.m.map(k=>({location:k.location,u:n[k.name]}));w.push(new G(p,g,
-m,u))}const C=()=>{g.s()&&d&&d(g.width,g.height,g);l&&l(g);for(const e of w)e.g.i(e.h,
-e.i);f&&f(g);requestAnimationFrame(C)};F("load",()=>{g.resize();c&&c(g);d&&d(g.width,
-g.height,g);requestAnimationFrame(C)});return g}
-shaderWebBackground.Error=class extends Error{constructor(a){super(a);this.name="shaderWebBackground.Error"}};
-shaderWebBackground.ConfigError=class extends shaderWebBackground.Error{constructor(a){super(a);
-this.name="shaderWebBackground.ConfigError"}};
-shaderWebBackground.GlError=class extends shaderWebBackground.Error{constructor(a){super(a);this.name=
-"shaderWebBackground.GlError"}};
-shaderWebBackground.shade=function(a){y(a,"Missing config argument");const b=a.canvas?
-z(a.canvas):A();y(a.shaders,"No shaders specified in config");try{const c=J(b,a.shaders,
-a.onInit,a.onResize,a.onBeforeFrame,a.onAfterFrame);a.canvas||F("DOMContentLoaded",
-()=>{document.body.appendChild(b)});return c}catch(c){(a.onError||x)(c,b)}};const O=[-1,1,1,1,-1,-1,1,-1];
-function T(a,b){return a.j(a.gl.getExtension(b),b+" extension is not supported")}
-class U{constructor(a,b){this.gl=a;this.j=b}g(){}}
-class V extends U{constructor(a,b){super(a,b);this.h=T(this,"OES_texture_half_float");
-T(this,"OES_texture_half_float_linear")}g(a,b){const c=this.gl;c.texImage2D(c.TEXTURE_2D,
-0,c.RGBA,a,b,0,c.RGBA,this.h.HALF_FLOAT_OES,null)}}
-class W extends U{constructor(a,b){super(a,b);T(this,"EXT_color_buffer_float");this.gl.getExtension("OES_texture_float_linear")}g(a,
-b){const c=this.gl;c.texImage2D(c.TEXTURE_2D,0,c.RGBA16F,a,b,0,c.RGBA,c.HALF_FLOAT,
-null)}}
-function X(a){a=a.split(/\r?\n/);const b=a.length.toString().length;var c=[];a.forEach((d,
-l)=>{l=(l+1).toString();l=l.length>=b?l:" ".repeat(b-l.length)+l;c.push(l+": "+d+
-"\n")});return c.join("")}function M(a,b){return new L(a.gl,()=>{b(a.gl)})}
-function N(a,b,c){const d=a.gl;a=[];const l=d.getProgramParameter(b,d.ACTIVE_UNIFORMS);
-for(let f=0;f<l;f++){const h=d.getActiveUniform(b,f);a.push({name:h.name,location:d.getUniformLocation(b,
-h.name)})}return{v:d.getAttribLocation(b,"V"),m:a,l:c?(f,h)=>c.l(f,h):()=>{},i:(f,
-h)=>{d.useProgram(b);f();c?(f=c.g,c.g=c.h,c.h=f,c.i(h)):h()}}}
-function K(a,b,c,d){a=a.gl;c=a.createShader(c);a.shaderSource(c,d);a.compileShader(c);
-if(!a.getShaderParameter(c,a.COMPILE_STATUS)){const l=String(a.getShaderInfoLog(c));
-a.deleteShader(c);b="Cannot compile shader - "+b+": "+l;console.log(b);console.log(X(d));
-throw Error(b);}return c}
-class I{constructor(a,b){this.canvas=a;const c=(l,f)=>{if(!l)throw Error(f);return l};
-let d=a.getContext("webgl2",b);if(d)this.h=new W(d,c);else if(d=a.getContext("webgl",
-b))this.h=new V(d,c);c(d,"webgl context not supported on supplied canvas element: "+
-a);this.gl=d;a=d.createBuffer();d.bindBuffer(d.ARRAY_BUFFER,a);d.bufferData(d.ARRAY_BUFFER,
-new Float32Array(O),d.STATIC_DRAW);d.bindBuffer(d.ARRAY_BUFFER,null);this.j=a;this.buffers=
-{};this.g=0}}
-function Y(a){const b=a.gl,c=b.createTexture();b.bindTexture(b.TEXTURE_2D,c);a.o(b);
-b.bindTexture(b.TEXTURE_2D,null);return c}
-class L{constructor(a,b){this.j=a.createFramebuffer();this.gl=a;this.o=b;this.g=this.h=
-null}l(){this.h&&this.gl.deleteTexture(this.h);this.g&&this.gl.deleteTexture(this.g);
-this.h=Y(this);this.g=Y(this)}i(a){const b=this.gl;b.bindFramebuffer(b.FRAMEBUFFER,
-this.j);b.framebufferTexture2D(b.FRAMEBUFFER,b.COLOR_ATTACHMENT0,b.TEXTURE_2D,this.g,
-0);a();b.framebufferTexture2D(b.FRAMEBUFFER,b.COLOR_ATTACHMENT0,b.TEXTURE_2D,null,
-0);b.bindFramebuffer(b.FRAMEBUFFER,null)}};})()
+const shaderWebBackground={};(()=>{var D=(a,b)=>{b.initHalfFloatRGBATexture(b.width,b.height);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MIN_FILTER,a.LINEAR);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_MAG_FILTER,a.LINEAR);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_S,a.CLAMP_TO_EDGE);a.texParameteri(a.TEXTURE_2D,a.TEXTURE_WRAP_T,a.CLAMP_TO_EDGE)},I=(a,b)=>{console.warn("shader-web-background cannot shade, adding fallback CSS classes");document.documentElement.classList.add("shader-web-background-fallback");b.classList.add("shader-web-background-fallback");
+if(a instanceof shaderWebBackground.GlError)console.warn("Not sufficient WebGL support:",a);else throw a;};function K(a,b){if(!a)throw new shaderWebBackground.ConfigError(b);}function L(a){K(a instanceof HTMLCanvasElement,"config.canvas must be instance of canvas");return a}function M(){var a=document.createElement("canvas"),b=a.style;a.id="shader-web-background";b.width="100vw";b.height="100vh";b.position="fixed";b.top="0";b.left="0";b.zIndex=-9999;return a}
+function N(a,b,c){K(a instanceof HTMLScriptElement&&a.type===b,'Shader source element of id "'+c+'" should be of type: <script type="'+(b+'" id="'+c+'">'))}function O(a){var b=document.getElementById(a);K(b,'Missing shader source: <script type="x-shader/x-fragment" id="'+(a+'">'));N(b,"x-shader/x-fragment",a);return b.text}function aa(a){a+="Vertex";var b=document.getElementById(a);return b?(N(b,"x-shader/x-vertex",a),b.text):"attribute vec2 V;void main(){gl_Position=vec4(V,0,1);}"}
+function P(a,b){document.readyState!=="loading"?b():window.addEventListener(a,b)}
+class ba{constructor(a,b,c,d){this.h=c;var f=a.gl;this.i=()=>{for(let g of d)g.A(f,g.location,b)};this.draw=()=>{var g=c.B,h=a.gl;h.bindBuffer(h.ARRAY_BUFFER,a.l);h.enableVertexAttribArray(g);h.vertexAttribPointer(g,2,h.FLOAT,!1,0,0);h.drawArrays(h.TRIANGLE_STRIP,0,4);h.disableVertexAttribArray(g);h.bindBuffer(h.ARRAY_BUFFER,null);g=a.gl;for(h=0;h<a.h;h++)g.activeTexture(g.TEXTURE0+h),g.bindTexture(g.TEXTURE_2D,null);a.h=0}}}
+function Q(a,b){try{return new ca(a,b)}catch(c){throw new shaderWebBackground.GlError(c.message);}}function da(a,b,c,d){try{let f=a.gl,g=R(a,b,f.VERTEX_SHADER,c),h=R(a,b,f.FRAGMENT_SHADER,d),u=f.createProgram();f.attachShader(u,g);f.attachShader(u,h);f.linkProgram(u);f.deleteShader(g);f.deleteShader(h);a.j.push(u);return u}catch(f){throw new shaderWebBackground.ConfigError(f.message);}}
+function S(a,b,c){var d={},f=[],g=[],h=[],u=a.j.length;try{let x=Object.keys(c).length-1,A=0;for(let t in c){if(A++<x){let q=c[t].texture||D,v=ea(a,()=>{q(a.gl,b)});d[t]=v;h.push(v)}let r=da(a,t,aa(t),O(t));g.push(r);let p=fa(a,r,d[t]),w=c[t].uniforms||{};var y=Object.keys(w);for(let q of p.o)K(w[q.name],'No configuration for uniform "'+q.name+'" defined in shader "'+t+'"'),y=y.filter(v=>v!==q.name);y.length!==0&&console.warn('Extra uniforms configured for shader "'+t+'", which are not present in the shader code - might have been removed by GLSL compiler if not used: '+
+y.join(", "));let B=p.o.map(q=>({location:q.location,A:w[q.name]}));f.push(new ba(a,b,p,B))}return{buffers:d,m:f,j:g}}catch(x){for(let A of h)T(A);c=a.j.splice(u);U(a,c);throw x;}}
+function ha(a,b,c,d,f,g,h){function u(){var k=window.devicePixelRatio||1,l=a.clientWidth,m=a.clientHeight,n=Math.floor(l*k),F=Math.floor(m*k);a.width=n;a.height=F;e.width=n;e.height=F;e.cssPixelRatio=k;e.cssWidth=l;e.cssHeight=m;r.gl.viewport(0,0,r.canvas.width,r.canvas.height);for(let C of w)C.h.init(n,F)}function y(){G=!1;q++;v&&(cancelAnimationFrame(v),v=0)}function x(){if(!G&&!z){G=!0;var k=q,l=()=>{if(k===q)if(v=0,z)G=!1;else if(e.v(),k===q){f&&f(e);for(let m of w)m.h.draw(m.i,m.draw);g&&g(e);
+k===q&&G&&!z&&(v=requestAnimationFrame(l))}};v=requestAnimationFrame(l)}}function A(k){if(!z&&H){var l=r,m=p,n=B,F=w;try{y();let C=S(l,e,b);for(let E in m)T(m[E]);U(l,n);p=C.buffers;w=C.m;B=C.j;for(let E in e.buffers)delete e.buffers[E];for(let E in p)e.buffers[E]=p[E];u();k&&d&&d(e.width,e.height,e);x()}catch(C){h(C,a),z||F.length===0||x()}}}var t={antialias:!1,depth:!1,alpha:!1},r=Q(a,t),p={},w=[],B=[],q=0,v=0,G=!1,z=!1,H=!1,e={gl:r.gl,canvas:a,width:0,height:0,cssPixelRatio:0,cssWidth:0,cssHeight:0,
+isOverShader:(k,l)=>{var m=a.getBoundingClientRect();return k>=m.left&&k<=m.right&&l>=m.top&&l<=m.bottom},toShaderX:k=>(k-a.getBoundingClientRect().left)*e.cssPixelRatio+.5,toShaderY:k=>a.height-(k-a.getBoundingClientRect().top)*e.cssPixelRatio-.5,v:()=>e.cssWidth!==a.clientWidth||e.cssHeight!==a.clientHeight?(A(!0),!0):!1,resize:()=>{A(!1)},rebuild:()=>{A(!0)},texture:(k,l)=>{var m=r,n=m.gl;l=l instanceof V?l.h:l;n.activeTexture(n.TEXTURE0+m.h);n.bindTexture(n.TEXTURE_2D,l);n.uniform1i(k,m.h++)},
+buffers:{},initHalfFloatRGBATexture:(k,l)=>{r.i.h(k,l)}},J=S(r,e,b);p=J.buffers;w=J.m;B=J.j;for(let k in p)e.buffers[k]=p[k];a.addEventListener("webglcontextlost",k=>{k.preventDefault();z=!0;y()});a.addEventListener("webglcontextrestored",()=>{z=!1;var k=!H,l=null;try{y();l=Q(a,t);let m=S(l,e,b);r=l;p=m.buffers;w=m.m;B=m.j;for(let n in e.buffers)delete e.buffers[n];for(let n in p)e.buffers[n]=p[n];e.gl=l.gl;u();k&&(c&&c(e),H=!0);d&&d(e.width,e.height,e);x()}catch(m){l&&(r=l,e.gl=l.gl,p={},w=[],B=
+[]),h(m,a)}});P("load",()=>{if(!z)try{u(),H||(c&&c(e),H=!0),d&&d(e.width,e.height,e),x()}catch(k){h(k,a)}});return e}shaderWebBackground.Error=class extends Error{constructor(a){super(a);this.name="shaderWebBackground.Error"}};shaderWebBackground.ConfigError=class extends shaderWebBackground.Error{constructor(a){super(a);this.name="shaderWebBackground.ConfigError"}};shaderWebBackground.GlError=class extends shaderWebBackground.Error{constructor(a){super(a);this.name="shaderWebBackground.GlError"}};
+shaderWebBackground.shade=function(a){K(a,"Missing config argument");var b=a.canvas?L(a.canvas):M();K(a.shaders,"No shaders specified in config");try{let c=ha(b,a.shaders,a.onInit,a.onResize,a.onBeforeFrame,a.onAfterFrame,a.onError||I);a.canvas||P("DOMContentLoaded",()=>{document.body.appendChild(b)});return c}catch(c){(a.onError||I)(c,b)}};var ia=[-1,1,1,1,-1,-1,1,-1];function W(a,b){return a.i(a.gl.getExtension(b),b+" extension is not supported")}class X{constructor(a,b){this.gl=a;this.i=b}h(){}}class ja extends X{constructor(a,b){super(a,b);this.l=W(this,"OES_texture_half_float");W(this,"OES_texture_half_float_linear")}h(a,b){var c=this.gl;c.texImage2D(c.TEXTURE_2D,0,c.RGBA,a,b,0,c.RGBA,this.l.HALF_FLOAT_OES,null)}}
+class ka extends X{constructor(a,b){super(a,b);W(this,"EXT_color_buffer_float");this.gl.getExtension("OES_texture_float_linear")}h(a,b){var c=this.gl;c.texImage2D(c.TEXTURE_2D,0,c.RGBA16F,a,b,0,c.RGBA,c.HALF_FLOAT,null)}}function la(a){a=a.split(/\r?\n/);var b=a.length.toString().length,c=[];a.forEach((d,f)=>{f=(f+1).toString();f=f.length>=b?f:" ".repeat(b-f.length)+f;c.push(f+": "+d+"\n")});return c.join("")}function ea(a,b){return new V(a.gl,()=>{b(a.gl)})}
+function fa(a,b,c){var d=a.gl;a=[];var f=d.getProgramParameter(b,d.ACTIVE_UNIFORMS);for(let g=0;g<f;g++){let h=d.getActiveUniform(b,g);a.push({name:h.name,location:d.getUniformLocation(b,h.name)})}return{B:d.getAttribLocation(b,"V"),o:a,init:c?(g,h)=>c.init(g,h):()=>{},draw:(g,h)=>{d.useProgram(b);g();c?(g=c.h,c.h=c.i,c.i=g,c.draw(h)):h()}}}function U(a,b){var c=a.gl;for(let d of b)c.deleteProgram(d),b=a.j.indexOf(d),b!==-1&&a.j.splice(b,1)}
+function R(a,b,c,d){a=a.gl;c=a.createShader(c);a.shaderSource(c,d);a.compileShader(c);if(!a.getShaderParameter(c,a.COMPILE_STATUS)){let f=String(a.getShaderInfoLog(c));a.deleteShader(c);b="Cannot compile shader - "+b+": "+f;console.log(b);console.log(la(d));throw Error(b);}return c}
+class ca{constructor(a,b){this.canvas=a;var c=(f,g)=>{if(!f)throw Error(g);return f},d=a.getContext("webgl2",b);if(d)this.i=new ka(d,c);else if(d=a.getContext("webgl",b))this.i=new ja(d,c);c(d,"webgl context not supported on supplied canvas element: "+a);this.gl=d;a=d.createBuffer();d.bindBuffer(d.ARRAY_BUFFER,a);d.bufferData(d.ARRAY_BUFFER,new Float32Array(ia),d.STATIC_DRAW);d.bindBuffer(d.ARRAY_BUFFER,null);this.l=a;this.buffers={};this.h=0;this.j=[]}}
+function T(a){var b=a.gl;Y(a);b.bindFramebuffer(b.FRAMEBUFFER,null);b.deleteFramebuffer(a.l);a.l=null}function Y(a){a.i&&(a.gl.deleteTexture(a.i),a.i=null);a.h&&(a.gl.deleteTexture(a.h),a.h=null)}function Z(a){var b=a.gl,c=b.createTexture();b.bindTexture(b.TEXTURE_2D,c);a.u(b);b.bindTexture(b.TEXTURE_2D,null);return c}
+class V{constructor(a,b){this.l=a.createFramebuffer();this.gl=a;this.u=b;this.h=this.i=null}init(){Y(this);this.i=Z(this);this.h=Z(this)}draw(a){var b=this.gl;b.bindFramebuffer(b.FRAMEBUFFER,this.l);b.framebufferTexture2D(b.FRAMEBUFFER,b.COLOR_ATTACHMENT0,b.TEXTURE_2D,this.h,0);a();b.framebufferTexture2D(b.FRAMEBUFFER,b.COLOR_ATTACHMENT0,b.TEXTURE_2D,null,0);b.bindFramebuffer(b.FRAMEBUFFER,null)}};})()
 //# sourceMappingURL=../dist/shader-web-background.min.js.map
+
+
+
+
+
+
+
+
+
   </script>
   <script type="x-shader/x-fragment" id="image">
     precision highp float;

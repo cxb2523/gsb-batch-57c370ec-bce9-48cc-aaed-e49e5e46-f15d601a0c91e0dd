@@ -68,8 +68,7 @@ function checkIfCanvas(canvas) {
  */
 function newBackgroundCanvas() {
   const canvas =
-    /** @type {!HTMLCanvasElement} */
-    (document.createElement("canvas"));
+    /** @type {!HTMLCanvasElement} */ (document.createElement("canvas"));
   const style = canvas.style;
   canvas.id = CANVAS_ELEMENT_ID;
   style.width = "100vw";
@@ -193,15 +192,133 @@ function initCanvas(canvas, contextAttrs) {
 }
 
 /**
+ * @param {!GlWrapper} wrapper
+ * @param {!string} id
+ * @param {!string} vertexShaderSource
+ * @param {!string} fragmentShaderSource
+ * @return {!WebGLProgram}
+ * @throws {shaderWebBackground.ConfigError}
+ */
+function initProgram(wrapper, id, vertexShaderSource, fragmentShaderSource) {
+  try {
+    return wrapper.initProgram(id, vertexShaderSource, fragmentShaderSource)
+  } catch (/** @type {!Error} */ error) {
+    throw new shaderWebBackground.ConfigError(error.message);
+  }
+}
+
+/**
+ * Builds a brand new rendering pipeline: offscreen double buffers,
+ * compiled programs and renderers for all the configured shaders.
+ *
+ * All the GL resources created by a failed build attempt are released
+ * before the original error is rethrown, so a failed build never leaves
+ * behind a half initialized renderer.
+ *
+ * @param {!GlWrapper} wrapper
+ * @param {!Context} context
+ * @param {!Object<string, !Shader>} shaders
+ * @return {{
+ *   buffers: !Object<string, !DoubleBuffer>,
+ *   renderers: !Array<!Renderer>,
+ *   programs: !Array<!WebGLProgram>
+ * }}
+ * @throws {shaderWebBackground.ConfigError}
+ */
+function buildPipeline(wrapper, context, shaders) {
+  /** @type {!Object<string, !DoubleBuffer>} */
+  const buffers = {};
+  /** @type {!Array<!Renderer>} */
+  const renderers = [];
+  /** @type {!Array<!WebGLProgram>} */
+  const programs = [];
+  /** @type {!Array<!DoubleBuffer>} */
+  const createdBuffers = [];
+  const programCountBeforeBuild = wrapper.programs.length;
+  try {
+    const imageShaderIndex = Object.keys(shaders).length - 1;
+    let index = 0;
+    for (const id in shaders) {
+
+      if (index++ < imageShaderIndex) {
+        const textureInitializer = shaders[id].texture || DEFAULT_TEXTURE_INITIALIZER;
+        const buffer = wrapper.newDoubleBuffer(() => {
+          textureInitializer(wrapper.gl, context);
+        });
+        buffers[id] = buffer;
+        createdBuffers.push(buffer);
+      }
+
+      const rawProgram = initProgram(
+        wrapper,
+        id,
+        getVertexShaderSource(id),
+        getFragmentShaderSource(id)
+      );
+      programs.push(rawProgram);
+      const program = wrapper.wrapProgram(
+        id,
+        rawProgram,
+        VERTEX_ATTRIBUTE,
+        buffers[id]
+      );
+
+      const uniformSetters =
+        (shaders[id].uniforms) || /** @type {!UniformSetters} */ ({});
+      var extraUniforms = Object.keys(uniformSetters);
+      for (const spec of program.uniformSpecs) {
+        check(
+          uniformSetters[spec.name],
+          "No configuration for uniform \"" + spec.name
+            + "\" defined in shader \"" + id + "\""
+        );
+        extraUniforms = extraUniforms.filter(name => name !== spec.name);
+      }
+
+      if (extraUniforms.length !== 0) {
+        console.warn(
+          "Extra uniforms configured for shader \"" + id
+            + "\", which are not present in the shader code "
+            + "- might have been removed by GLSL compiler if not used: " + extraUniforms.join(", ")
+        );
+      }
+
+      /** @type {!Array<!Uniform>} */
+      const uniforms = program.uniformSpecs.map(spec => ({
+        /** @type {!WebGLUniformLocation} */
+        location: spec.location,
+        /** @type {!UniformSetter} */
+        setter: uniformSetters[spec.name]
+      }));
+
+      renderers.push(
+        new Renderer(wrapper, context, program, uniforms)
+      );
+
+    }
+    return {buffers, renderers, programs};
+  } catch (/** @type {!Error} */ error) {
+    // rollback everything created during this failed attempt
+    for (const buffer of createdBuffers) {
+      buffer.release();
+    }
+    const failedPrograms = wrapper.programs.splice(programCountBeforeBuild);
+    wrapper.releasePrograms(failedPrograms);
+    throw /** @type {!Error} */ (error);
+  }
+}
+
+/**
  * @param {!HTMLCanvasElement} canvas
  * @param {!Object<string, !Shader>} shaders
  * @param {function(Context)|undefined} onInit
  * @param {function(!number, !number, Context=)|undefined} onResize
  * @param {function(Context)|undefined} onBeforeFrame
  * @param {function(Context)|undefined} onAfterFrame
+ * @param {!ErrorHandler} onError
  * @return {Context}
  */
-function doShade(canvas, shaders, onInit, onResize, onBeforeFrame, onAfterFrame) {
+function doShade(canvas, shaders, onInit, onResize, onBeforeFrame, onAfterFrame, onError) {
 
   // in the future it should be configurable as well
   const contextAttrs = {
@@ -209,25 +326,29 @@ function doShade(canvas, shaders, onInit, onResize, onBeforeFrame, onAfterFrame)
     depth: false,
     alpha: false
   };
-  const glWrapper = initCanvas(canvas, contextAttrs);
+  /** @type {!GlWrapper} */
+  let glWrapper = initCanvas(canvas, contextAttrs);
 
-  /**
-   * @param {!string} id
-   * @param {!string} vertexShaderSource
-   * @param {!string} fragmentShaderSource
-   * @return {!WebGLProgram}
-   * @throws {shaderWebBackground.ConfigError}
-   */
-  function initProgram(id, vertexShaderSource, fragmentShaderSource) {
-    try {
-      return glWrapper.initProgram(id, vertexShaderSource, fragmentShaderSource)
-    } catch (/** @type {!Error} */ error) {
-      throw new shaderWebBackground.ConfigError(error.message);
-    }
-  }
-
+  /** @type {!Object<string, !DoubleBuffer>} */
+  let buffers = {};
   /** @type {!Array<!Renderer>} */
-  const renderers = [];
+  let renderers = [];
+  /** @type {!Array<!WebGLProgram>} */
+  let programs = [];
+
+  // animation loop state
+  /** @type {!number} */
+  let loopGeneration = 0;
+  /** @type {!number} */
+  let rafId = 0;
+  /** @type {!boolean} */
+  let running = false;
+  /** @type {!boolean} */
+  let contextLost = false;
+  // becomes true once the initial onInit/onResize sequence has run,
+  // therefore onInit is never invoked again during subsequent rebuilds
+  /** @type {!boolean} */
+  let initialized = false;
 
   /** @type {Context} */
   const context = {
@@ -260,34 +381,20 @@ function doShade(canvas, shaders, onInit, onResize, onBeforeFrame, onAfterFrame)
       if ((context.cssWidth !== canvas.clientWidth)
         || (context.cssHeight !== canvas.clientHeight)
       ) {
-        context.resize();
+        // a size change rebuilds the whole pipeline at the new dimensions
+        // and notifies via onResize, exactly like the former resize path
+        rebuild(true);
         return true;
       }
       return false;
     },
     /** @type {!function()} */
     resize: () => {
-      const
-        pixelRatio = window.devicePixelRatio || 1,
-        cssWidth   = canvas.clientWidth,
-        cssHeight  = canvas.clientHeight,
-        width      = Math.floor(cssWidth  * pixelRatio),
-        height     = Math.floor(cssHeight * pixelRatio);
-
-      canvas.width  = width;
-      canvas.height = height;
-
-      context.width         = width;
-      context.height        = height;
-      context.cssPixelRatio = pixelRatio;
-      context.cssWidth      = cssWidth;
-      context.cssHeight     = cssHeight;
-
-      glWrapper.updateViewportSize();
-
-      for (const renderer of renderers) {
-        renderer.program.init(width, height);
-      }
+      rebuild(false);
+    },
+    /** @type {!function()} */
+    rebuild: () => {
+      rebuild(true);
     },
     /** @type {!TextureBinder} */
     texture: (loc, tex) => glWrapper.bindTexture(loc, tex),
@@ -296,86 +403,284 @@ function doShade(canvas, shaders, onInit, onResize, onBeforeFrame, onAfterFrame)
     initHalfFloatRGBATexture: (width, height) => {
       glWrapper.texImage2DHalfFloatRGBA(width, height);
     }
-  }
+  };
 
-  const imageShaderIndex = Object.keys(shaders).length - 1;
-  let index = 0;
-  for (const id in shaders) {
+  /**
+   * Recomputes the canvas drawing buffer size, updates the context
+   * dimensions and (re)initializes all the offscreen textures.
+   */
+  function applySize() {
+    const
+      pixelRatio = window.devicePixelRatio || 1,
+      cssWidth   = canvas.clientWidth,
+      cssHeight  = canvas.clientHeight,
+      width      = Math.floor(cssWidth  * pixelRatio),
+      height     = Math.floor(cssHeight * pixelRatio);
 
-    if (index++ < imageShaderIndex) {
-      const textureInitializer = shaders[id].texture || DEFAULT_TEXTURE_INITIALIZER;
-      context.buffers[id] = glWrapper.newDoubleBuffer(() => {
-        textureInitializer(glWrapper.gl, context);
-      });
-    }
+    canvas.width  = width;
+    canvas.height = height;
 
-    const program = glWrapper.wrapProgram(
-      id,
-      initProgram(id, getVertexShaderSource(id), getFragmentShaderSource(id)),
-      VERTEX_ATTRIBUTE,
-      context.buffers[id]
-    );
+    context.width         = width;
+    context.height        = height;
+    context.cssPixelRatio = pixelRatio;
+    context.cssWidth      = cssWidth;
+    context.cssHeight     = cssHeight;
 
-    const uniformSetters =
-      (shaders[id].uniforms) || /** @type {!UniformSetters} */ ({});
-    var extraUniforms = Object.keys(uniformSetters);
-    for (const spec of program.uniformSpecs) {
-      check(
-        uniformSetters[spec.name],
-        "No configuration for uniform \"" + spec.name
-          + "\" defined in shader \"" + id + "\""
-      );
-      extraUniforms = extraUniforms.filter(name => name !== spec.name);
-    }
+    glWrapper.updateViewportSize();
 
-    if (extraUniforms.length !== 0) {
-      console.warn(
-        "Extra uniforms configured for shader \"" + id
-          + "\", which are not present in the shader code "
-          + "- might have been removed by GLSL compiler if not used: " + extraUniforms.join(", ")
-      );
-    }
-
-    /** @type {!Array<!Uniform>} */
-    const uniforms = program.uniformSpecs.map(spec => ({
-      /** @type {!WebGLUniformLocation} */
-      location: spec.location,
-      /** @type {!UniformSetter} */
-      setter: uniformSetters[spec.name]
-    }));
-
-    renderers.push(
-      new Renderer(glWrapper, context, program, uniforms)
-    );
-
-  }
-
-  const animate = () => {
-    if (context.maybeResize() && onResize) {
-      onResize(context.width, context.height, context);
-    }
-    if (onBeforeFrame) {
-      onBeforeFrame(context);
-    }
     for (const renderer of renderers) {
-      renderer.render();
+      renderer.program.init(width, height);
     }
-    if (onAfterFrame) {
-      onAfterFrame(context);
-    }
-    requestAnimationFrame(animate);
   }
+
+  /**
+   * Releases all the GL resources of the given pipeline.
+   *
+   * Releases the offscreen double buffers and the given (previous
+   * generation) programs. Used for same-context rebuilds where the wrapper
+   * itself stays alive, so it must not touch programs of the new pipeline.
+   *
+   * @param {!GlWrapper} wrapper
+   * @param {!Object<string, !DoubleBuffer>} pipelineBuffers
+   * @param {!Array<!WebGLProgram>} pipelinePrograms
+   */
+  function releasePipeline(wrapper, pipelineBuffers, pipelinePrograms) {
+    for (const id in pipelineBuffers) {
+      pipelineBuffers[id].release();
+    }
+    wrapper.releasePrograms(pipelinePrograms);
+  }
+
+  /**
+   * Stops the current animation loop. All the already scheduled
+   * requestAnimationFrame callbacks become no-ops thanks to the
+   * loop generation token.
+   */
+  function stopLoop() {
+    running = false;
+    loopGeneration++;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
+  /**
+   * (Re)starts the animation loop.
+   */
+  function startLoop() {
+    if (running || contextLost) {
+      return;
+    }
+    running = true;
+    const generation = loopGeneration;
+    const animate = () => {
+      // stale callback of a previous loop generation - do nothing,
+      // the new generation is driving the animation already
+      if (generation !== loopGeneration) {
+        return;
+      }
+      rafId = 0;
+      if (contextLost) {
+        running = false;
+        return;
+      }
+      // a size change rebuilds the pipeline and bumps the loop generation,
+      // in such case this stale callback must not render any frame
+      context.maybeResize();
+      if (generation !== loopGeneration) {
+        return;
+      }
+      if (onBeforeFrame) {
+        onBeforeFrame(context);
+      }
+      for (const renderer of renderers) {
+        renderer.render();
+      }
+      if (onAfterFrame) {
+        onAfterFrame(context);
+      }
+      if (generation === loopGeneration && running && !contextLost) {
+        rafId = requestAnimationFrame(animate);
+      }
+    };
+    rafId = requestAnimationFrame(animate);
+  }
+
+  /**
+   * Recreates the whole rendering pipeline at the current configuration:
+   * double buffers, framebuffers, textures and compiled programs.
+   *
+   * On success the previous GL resources are released only after the new
+   * pipeline compiles, and the animation loop stays stopped while the
+   * swap happens, so no stale texture is ever used for drawing. On
+   * failure the previous renderer keeps working (or the loop stays
+   * stopped after a context loss) and another rebuild can be attempted
+   * later - no half initialized renderer remains.
+   *
+   * @param {boolean} notifyResize - trigger the onResize callback
+   */
+  function rebuild(notifyResize) {
+    // no GL available while the context is lost - the restored event
+    // performs the rebuild, and before the first init the load handler does
+    if (contextLost || !initialized) {
+      return;
+    }
+    const previousWrapper = glWrapper;
+    const previousBuffers = buffers;
+    const previousPrograms = programs;
+    const previousRenderers = renderers;
+    try {
+      // stop rendering before touching any GL resource, so no frame can
+      // be drawn with textures being torn down
+      stopLoop();
+
+      const pipeline = buildPipeline(previousWrapper, context, shaders);
+
+      // the new pipeline compiled successfully - only now tear down the old one
+      releasePipeline(previousWrapper, previousBuffers, previousPrograms);
+
+      buffers = pipeline.buffers;
+      renderers = pipeline.renderers;
+      programs = pipeline.programs;
+
+      // swap the buffers object in place to preserve the context identity
+      // and all the references captured by uniform setters
+      for (const id in context.buffers) {
+        delete context.buffers[id];
+      }
+      for (const id in buffers) {
+        context.buffers[id] = buffers[id];
+      }
+
+      applySize();
+
+      // rebuild never calls onInit - only the very first initialization does.
+      // onResize on the other hand is the lifecycle hook of every rebuild.
+      if (notifyResize && onResize) {
+        onResize(context.width, context.height, context);
+      }
+
+      startLoop();
+    } catch (/** @type {!Error} */ error) {
+      // the failed build already rolled back its own resources, while the
+      // previous renderer is untouched and remains ready for another attempt
+      onError(error, canvas);
+      if (!contextLost && previousRenderers.length !== 0) {
+        startLoop();
+      }
+    }
+  }
+
+  // build the initial pipeline synchronously, so configuration and shader
+  // compilation problems are reported exactly like before
+  const initialPipeline = buildPipeline(glWrapper, context, shaders);
+  buffers = initialPipeline.buffers;
+  renderers = initialPipeline.renderers;
+  programs = initialPipeline.programs;
+  for (const id in buffers) {
+    context.buffers[id] = buffers[id];
+  }
+
+  canvas.addEventListener("webglcontextlost", (event) => {
+    event.preventDefault();
+    contextLost = true;
+    // suspend the animation loop until the context is restored
+    stopLoop();
+  });
+
+  canvas.addEventListener("webglcontextrestored", () => {
+    contextLost = false;
+    // firstTime marks the case where the context was lost before the
+    // deferred load-time initialization ever ran
+    const firstTime = !initialized;
+    /** @type {?GlWrapper} */
+    let newWrapper = null;
+    try {
+      stopLoop();
+      // the restored context needs a brand new wrapper - all previous
+      // GL object handles are invalid now
+      newWrapper = initCanvas(canvas, contextAttrs);
+
+      const pipeline = buildPipeline(newWrapper, context, shaders);
+
+      // On context loss the implementation already freed every GL object,
+      // and by the time "webglcontextrestored" fires the context is live
+      // again. Explicitly deleting the stale handles would only raise
+      // INVALID_OPERATION, therefore the previous wrapper is simply dropped.
+      glWrapper = newWrapper;
+      buffers = pipeline.buffers;
+      renderers = pipeline.renderers;
+      programs = pipeline.programs;
+
+      for (const id in context.buffers) {
+        delete context.buffers[id];
+      }
+      for (const id in buffers) {
+        context.buffers[id] = buffers[id];
+      }
+      context.gl = newWrapper.gl;
+
+      applySize();
+
+      if (firstTime) {
+        // the context returned before the first load handler could run,
+        // so perform the first-time initialization here; onInit still runs
+        // exactly once in the whole renderer lifetime
+        if (onInit) {
+          onInit(context);
+        }
+        initialized = true;
+      }
+      // onResize is the lifecycle hook of every (re)build, including the
+      // first one and every context restoration
+      if (onResize) {
+        onResize(context.width, context.height, context);
+      }
+
+      // the frame counter is owned by the page callbacks, which keep
+      // their state across context loss - animation simply continues
+      startLoop();
+    } catch (/** @type {!Error} */ error) {
+      // no half initialized renderer: the failed build already rolled back
+      // the programs and buffers it created. The context itself is alive,
+      // so keep the new wrapper and report through onError; the loop stays
+      // stopped (the previous renderers reference handles which vanished
+      // with the lost context), and a later rebuild() succeeds against the
+      // live context once the underlying problem (e.g. a broken shader)
+      // has been fixed. The previous wrapper is dropped without calling its
+      // release() - those GL names are no longer valid on this context.
+      if (newWrapper) {
+        glWrapper = newWrapper;
+        context.gl = newWrapper.gl;
+        buffers = {};
+        renderers = [];
+        programs = [];
+      }
+      onError(error, canvas);
+    }
+  });
 
   // we will start animation only when everything is loaded
   doOrWaitFor("load", () => {
-    context.resize();
-    if (onInit) {
-      onInit(context);
+    if (contextLost) {
+      return;
     }
-    if (onResize) {
-      onResize(context.width, context.height, context);
+    try {
+      applySize();
+      if (!initialized) {
+        if (onInit) {
+          onInit(context);
+        }
+        initialized = true;
+      }
+      if (onResize) {
+        onResize(context.width, context.height, context);
+      }
+      startLoop();
+    } catch (/** @type {!Error} */ error) {
+      onError(error, canvas);
     }
-    requestAnimationFrame(animate);
   });
 
   return context;
@@ -403,7 +708,8 @@ function shade(config) {
       config.onInit,
       config.onResize,
       config.onBeforeFrame,
-      config.onAfterFrame
+      config.onAfterFrame,
+      config.onError || DEFAULT_ON_ERROR
     );
     if (!config.canvas) {
       doOrWaitFor("DOMContentLoaded", () => {

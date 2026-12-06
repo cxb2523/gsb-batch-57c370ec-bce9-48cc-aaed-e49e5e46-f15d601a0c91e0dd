@@ -45,6 +45,8 @@ var TextureBinder;
  *   isOverShader:             !function(!number, !number): !boolean,
  *   toShaderX:                !function(!number): !number,
  *   toShaderY:                !function(!number): !number,
+ *   resize:                   !function(),
+ *   rebuild:                  !function(),
  *   buffers:                  !Object<string, !DoubleBuffer>,
  *   texture:                  !TextureBinder,
  *   initHalfFloatRGBATexture: !function(!number, !number)

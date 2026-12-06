@@ -201,6 +201,12 @@ class GlWrapper {
     this.quad = positionBuffer;
     this.buffers = {};
     this.textureCount = 0;
+    /**
+     * Programs created with this wrapper, so that they can be
+     * explicitly released when the whole pipeline is rebuilt.
+     * @type {!Array<!WebGLProgram>}
+     */
+    this.programs = [];
   }
 
   /**
@@ -239,7 +245,28 @@ class GlWrapper {
     gl.attachShader(program, vertexShader);
     gl.attachShader(program, fragmentShader);
     gl.linkProgram(program);
+    // once linked the shaders are no longer needed, release them right away
+    gl.deleteShader(vertexShader);
+    gl.deleteShader(fragmentShader);
+    this.programs.push(program);
     return program;
+  }
+
+  /**
+   * Releases the given programs and removes them from the tracked list.
+   * Programs belonging to a newer pipeline are left untouched.
+   *
+   * @param {!Array<!WebGLProgram>} programs
+   */
+  releasePrograms(programs) {
+    const gl = this.gl;
+    for (const program of programs) {
+      gl.deleteProgram(program);
+      const index = this.programs.indexOf(program);
+      if (index !== -1) {
+        this.programs.splice(index, 1);
+      }
+    }
   }
 
   /**
@@ -422,15 +449,22 @@ class DoubleBuffer {
   }
 
   deleteTextures() {
-    if (this.in) this.gl.deleteTexture(this.in);
-    if (this.out) this.gl.deleteTexture(this.out);
+    if (this.in) {
+      this.gl.deleteTexture(this.in);
+      this.in = null;
+    }
+    if (this.out) {
+      this.gl.deleteTexture(this.out);
+      this.out = null;
+    }
   }
 
   release() {
     const gl = this.gl;
     this.deleteTextures();
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.deleteFramebuffer(this.fbo)
+    gl.deleteFramebuffer(this.fbo);
+    this.fbo = null;
   }
 
 }

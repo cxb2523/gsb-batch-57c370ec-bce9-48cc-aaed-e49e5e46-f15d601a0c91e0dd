@@ -28,6 +28,8 @@
   - [Context: isOverShader](#context-isovershader)
   - [Context: toShaderX](#context-toshaderx)
   - [Context: toShaderY](#context-toshadery)
+  - [Context: resize](#context-resize)
+  - [Context: rebuild](#context-rebuild)
   - [Context: buffers](#context-buffers)
     - [Buffer object](#buffer-object)
   - [Context: texture](#context-texture)
@@ -89,6 +91,10 @@ DOM elements (`z-index: -9999`).
 The `onInit` function is called when the shader is loaded for the first time, before
 any rendering starts. The [Context] is passed as an argument.
 
+:information_source: Note: `onInit` runs exactly once. It is never invoked again
+when the pipeline is rebuilt on resize, a manual [Context: rebuild](#context-rebuild)
+or a WebGL context restoration.
+
 
 ### Config: onResize
 
@@ -96,7 +102,9 @@ The `onResize` function is called with `width`, `height` and [Context]
 parameters when the browser window is resized.
 
 :information_source: Note: `onResize` will be also called before the first frame
-just after [Config: onInit](#config-oninit).
+just after [Config: onInit](#config-oninit), and it is the lifecycle hook invoked
+on every pipeline rebuild - including window resizes, manual
+[Context: rebuild](#context-rebuild) calls and WebGL context restorations.
 
 
 ### Config: onBeforeFrame
@@ -258,6 +266,8 @@ An object with the following attributes:
 | [isOverShader](#context-isovershader)                         | function(number, number): boolean                            | checks if mouse is over shader   |
 | [toShaderX](#context-toshaderx)                               | function(number): number                                     | CSS x coordinate to shader x .   |
 | [toShaderY](#context-toshadery)                               | function(number): number                                     | CSS y coordinate to shader y     |
+| [resize](#context-resize)                                     | function()                                                   | rebuilds the pipeline at current size |
+| [rebuild](#context-rebuild)                                   | function()                                                   | recreates the whole pipeline     |
 | [buffers](#context-buffers)                                   | Object                                                       | buffers of offscreen shaders     |
 | [texture](#context-texture)                                   | function([WebGLUniformLocation], ([WebGLTexture]\|[Buffer])) | binds texture as a uniform       |
 | [initHalfFloatRGBATexture](#context-inithalffloatrgbatexture) | function(number, number)                                     | init floating-point RGBA texture |
@@ -366,6 +376,36 @@ pixel will receive values `(.5, .5)`. The `getCoordinate[X|Y]` functions account
 for this as well.
 
 See [Context: toShaderX](#context-toshaderx)
+
+
+### Context: resize
+
+Recreates the whole rendering pipeline at the current canvas dimensions:
+offscreen double buffers, framebuffers, textures and compiled programs are
+rebuilt and the previous GL resources are released. It is normally called
+automatically on every animation frame when the canvas size changes, so it
+does not need to be invoked manually. A resize rebuild triggers the
+[Config: onResize](#config-onresize) callback but never
+[Config: onInit](#config-oninit).
+
+
+### Context: rebuild
+
+A manual entry point which recreates the whole rendering pipeline from the
+current configuration - buffers, framebuffers, textures and programs - and
+then triggers [Config: onResize](#config-onresize). Use it after changing the
+shader source elements or whenever an explicit rebuild is needed.
+
+The animation loop is paused while the rebuild is in progress, so no frame is
+drawn with textures being torn down. If the rebuild fails (for example a
+shader does not compile), [Config: onError](#config-onerror) is invoked, the
+previously working renderer keeps running and another `rebuild()` can be
+attempted later - no half initialized renderer remains.
+
+The same rebuild mechanism also runs automatically after a WebGL context is
+restored. While the context is lost the animation loop is suspended; on
+restore the pipeline is recreated and rendering continues without resetting
+any state kept by the page callbacks (such as a frame counter).
 
 
 ### Context: buffers
