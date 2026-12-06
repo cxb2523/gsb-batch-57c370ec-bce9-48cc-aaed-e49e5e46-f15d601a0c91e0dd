@@ -96,7 +96,11 @@ export class Layer {
     this.element.remove()
     if (this.isolated) return
     this.host.style.removeProperty('isolation')
-    if (!this.styled && !this.host.style.length) this.host.removeAttribute('style')
+    // The layer only ever adds the inline isolation declaration. A host that had no style
+    // attribute of its own is fully owned here: remove the attribute outright, because
+    // removeProperty can leave an empty style="" attribute behind in some browsers.
+    if (!this.styled) this.host.removeAttribute('style')
+    else if (!this.host.style.length) this.host.removeAttribute('style')
   }
 
   private use(surface: HTMLCanvasElement): void {

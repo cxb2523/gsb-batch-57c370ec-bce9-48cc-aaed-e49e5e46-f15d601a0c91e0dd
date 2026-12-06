@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Multi-region lifecycle fixture</title>
+    <link rel="icon" href="data:," />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: #0b0c10;
+      }
+      body {
+        display: flex;
+        gap: 28px;
+        padding: 28px;
+        font: 18px/1.65 Georgia, 'Times New Roman', serif;
+      }
+      #article {
+        flex: 1 1 auto;
+        min-width: 0;
+        background: #ffffff;
+        color: #1b1b24;
+        border-radius: 14px;
+        padding: 30px 34px;
+      }
+      #sidebar {
+        flex: 0 0 330px;
+        background: #232634;
+        color: #e9eaf2;
+        border-radius: 14px;
+        padding: 26px 24px;
+      }
+      p {
+        margin: 0 0 20px;
+      }
+      h2 {
+        font: 600 15px/1.2 system-ui, sans-serif;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        margin: 0 0 14px;
+        opacity: 0.65;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="article">
+      <h2>Article</h2>
+      <p id="a1">
+        Every day, hundreds of millions of people highlight text while they read. They do it to copy a quote, to keep their place, or to
+        think about what the words mean. A selection that crosses from the main column into the side panel must keep every region aligned.
+      </p>
+      <p id="a2">
+        The engine packs every selected block into one atlas and copies each slot onto a layer inside its own container, so scrolling and
+        transforms stay glued to the glyphs.
+      </p>
+    </main>
+    <aside id="sidebar">
+      <h2>Sidebar</h2>
+      <p id="b1">
+        This side panel holds its own paragraphs with a darker painted background. A range that starts in the article and ends here spans two
+        separate backdrop containers at once.
+      </p>
+      <p id="b2">
+        When the WebGL context is lost and restored, shaders and buffers are rebuilt and every copy layer realigns to its current region.
+      </p>
+    </aside>
+    <script type="module" src="./multi-region.ts"></script>
+  </body>
+</html>

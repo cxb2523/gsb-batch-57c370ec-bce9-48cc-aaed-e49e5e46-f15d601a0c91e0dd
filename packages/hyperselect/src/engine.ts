@@ -77,6 +77,7 @@ export class Engine implements HyperSelect {
   private lastSync = 0
   private stale = false
   private watching = false
+  private contextLost = false
 
   static create(options: Options): Engine | null {
     if (typeof document === 'undefined') return null
@@ -124,10 +125,16 @@ export class Engine implements HyperSelect {
     this.observer.disconnect()
     this.mutations.disconnect()
     cancelAnimationFrame(this.handle)
-    this.renderer.dispose()
+    this.handle = 0
+    this.contextLost = false
     for (const layer of this.layers.values()) layer.remove()
+    this.layers.clear()
+    this.canvas.remove()
+    this.renderer.dispose()
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== this.sheet)
     this.select(new Map())
+    this.owners.clear()
+    this.themes.clear()
     this.root.removeAttribute('data-hyperselect')
   }
 
@@ -195,12 +202,18 @@ export class Engine implements HyperSelect {
 
   private readonly onContextLost = (event: Event): void => {
     event.preventDefault()
+    // Stop the frame loop immediately; the selection and all sim state stay untouched so the
+    // restored context can resume from the same region set.
+    this.contextLost = true
     cancelAnimationFrame(this.handle)
     this.handle = 0
   }
 
   private readonly onContextRestored = (): void => {
+    this.contextLost = false
     this.renderer.restore()
+    // Re-measure, re-read the selection and re-align every layer against the current regions;
+    // the next frame rebuilds shaders/buffers and re-copies all atlas slots.
     this.relayout()
   }
 
@@ -299,7 +312,7 @@ export class Engine implements HyperSelect {
   }
 
   private wake(): void {
-    if (this.handle || this.renderer.lost || this.listeners.signal.aborted) return
+    if (this.handle || this.contextLost || this.renderer.lost || this.listeners.signal.aborted) return
     this.last = performance.now()
     this.handle = requestAnimationFrame(this.loop)
   }
@@ -309,7 +322,7 @@ export class Engine implements HyperSelect {
     this.governor?.sample(now - this.last)
     const dt = Math.min(Math.max(now - this.last, 0) / 1000, 1 / 20)
     this.last = now
-    if (this.renderer.lost) return
+    if (this.contextLost || this.renderer.lost) return
     this.tick(dt)
     this.render()
     if (this.busy && !this.handle) this.handle = requestAnimationFrame(this.loop)
@@ -347,16 +360,14 @@ export class Engine implements HyperSelect {
   }
 
   private render(): void {
-    if (!this.lines.all.length && !this.pool.count) {
-      this.owners.clear()
-      this.themes.clear()
-    }
-    for (const line of this.lines.all) this.owners.set(line.id, line.backdrop)
+    this.rebuildOwners()
     const hosts = new Set(this.owners.values())
+    if (!hosts.size) this.themes.clear()
     for (const [host, layer] of this.layers) {
       if (hosts.has(host)) continue
       layer.remove()
       this.layers.delete(host)
+      this.themes.delete(host)
     }
     const view = this.view()
     const placed = [...hosts].map((host) => {
@@ -401,6 +412,22 @@ export class Engine implements HyperSelect {
     this.renderer.draw(this.preset, primary.frame, primary.slot)
     primary.layer.cover(primary.region)
     primary.layer.present(this.canvas, primary.slot)
+  }
+
+  // The line->host index is rebuilt every frame so a container that leaves the selection drops
+  // its layer and isolation style at once. Mappings for lines that already faded out are kept
+  // only while their particles are alive, preserving the short particle tail after deselect.
+  private rebuildOwners(): void {
+    const previous = new Map(this.owners)
+    this.owners.clear()
+    for (const line of this.lines.all) this.owners.set(line.id, line.backdrop)
+    this.pool.forEach((i) => {
+      const lineId = this.pool.line[i]!
+      if (!this.owners.has(lineId)) {
+        const host = previous.get(lineId)
+        if (host) this.owners.set(lineId, host)
+      }
+    })
   }
 
   private pack(host: HTMLElement, dpr: number, lines: number, sprites: number): Frame {

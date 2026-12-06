@@ -68,8 +68,11 @@ export class Renderer {
     return this.gl.isContextLost()
   }
 
+  // A restored context is a fresh GL state: every program, buffer, VAO and texture from the
+  // lost context is invalid, so the program cache and all GPU objects are rebuilt here.
   restore(): void {
     this.programs.clear()
+    this.swap = false
     this.setup()
   }
 
