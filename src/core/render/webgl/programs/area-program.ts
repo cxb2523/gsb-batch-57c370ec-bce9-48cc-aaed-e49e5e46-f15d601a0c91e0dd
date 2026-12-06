@@ -112,6 +112,13 @@ export class AreaProgram {
   /** Pre-allocated vertex buffer. Grows but never shrinks. */
   private vertexData = new Float32Array(0)
 
+  /**
+   * GPU resource epoch: incremented on every GL resource (re)creation
+   * (constructor + {@link recreate} after context restore). Read by the
+   * price pass cache signature to invalidate uploads tied to a lost context.
+   */
+  resourceGeneration = 0
+
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
     this.initializeGpuResources()
@@ -121,9 +128,12 @@ export class AreaProgram {
   recreate(gl: WebGL2RenderingContext): void {
     this.gl = gl
     this.initializeGpuResources()
+    // Drop the stale CPU staging mirror; the next full fill rebuilds it.
+    this.vertexData = new Float32Array(0)
   }
 
   private initializeGpuResources(): void {
+    this.resourceGeneration += 1
     const gl = this.gl
     this.program = compileProgram(gl, AREA_VERT, AREA_FRAG)
 

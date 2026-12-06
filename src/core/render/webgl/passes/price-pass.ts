@@ -105,6 +105,42 @@ const toNdcX = (index: number, viewport: ChartViewport): number => {
 // ── Per-engine render state ──
 
 /**
+ * Signature of the configuration/data a cached geometry fill was produced
+ * from. A cached buffer may be reused (viewport-only redraw or last-bar
+ * partial patch) only while the current render request produces an identical
+ * signature. Every field is an invalidation trigger from the task spec:
+ *
+ * - `chartType` — switching candle/bar/histogram/range/transform types changes
+ *   the instance encoding and which program owns the buffer.
+ * - `seriesId` / `barCount` — switching the primary series or appending bars
+ *   changes the dataset and instance count.
+ * - `priceScaleMode` — the scale mode is part of the render contract; mode
+ *   switches always take the full-rebuild path.
+ * - `histogramBase` — histogram/column instance encoding depends on the base.
+ * - `*Generation` — GL resource epochs of the backing programs. A WebGL
+ *   context restore recreates every program/buffer and bumps these counters;
+ *   a signature captured against the lost context never matches, so stale
+ *   counts can never be drawn onto fresh (empty) GPU buffers.
+ *
+ * The values of the last bar's OHLC are intentionally NOT part of the
+ * signature: a same-bucket tick mutates exactly that bar and the partial
+ * writers keep the CPU mirror byte-identical to a from-scratch fill, so the
+ * cache remains valid across the tick sequence.
+ */
+export type PricePassCacheSignature = {
+  chartType: ChartType
+  seriesId: string
+  barCount: number
+  priceScaleMode: PriceScaleMode
+  histogramBase: number
+  candleGeneration: number
+  barGeneration: number
+  lineGeneration: number
+  areaGeneration: number
+  thickLineGeneration: number
+}
+
+/**
  * Mutable render state owned by a single ChartEngine instance.
  *
  * Holds grow-only scratch buffers (reused across frames, zero-alloc hot path)
@@ -133,6 +169,12 @@ export type PricePassState = {
   cachedAreaVertexCount: number
   lastFillChartType: string | null
   /**
+   * Signature of the last full geometry fill. `null` until the first full
+   * fill or after {@link resetPricePassCaches} (context restore). Every cache
+   * reuse decision compares against the current request signature.
+   */
+  cacheSignature: PricePassCacheSignature | null
+  /**
    * Cached output of the price transform (renko/lineBreak/kagi/pointFigure).
    * Valid only while lastFillChartType matches the transform chart type;
    * recomputed on every non-viewportOnly fill. Lets viewport-only redraws
@@ -151,8 +193,81 @@ export const createPricePassState = (): PricePassState => ({
   cachedThickLineVertexCount: 0,
   cachedAreaVertexCount: 0,
   lastFillChartType: null,
+  cacheSignature: null,
   transformedBars: [],
 })
+
+/**
+ * Invalidate all cached geometry results: instance/vertex counts, the
+ * chart-type marker, the cached price-transform output and the cache
+ * signature.
+ *
+ * Called by ChartEngine from the WebGL `webglcontextrestored` handler AFTER
+ * the programs have been recreated: all GL programs, VAOs and buffers are new
+ * and the previous GPU uploads are gone, so no cached count or derived
+ * mirror may be treated as valid — the next render must perform a full batch
+ * rebuild and re-upload. The per-engine scratch work buffers
+ * (`linePointsBuf`/`smoothedBuf`) are pure CPU temporaries with length-guarded
+ * writes and are intentionally retained.
+ */
+export const resetPricePassCaches = (state: PricePassState): void => {
+  state.cachedCandleInstanceCount = 0
+  state.cachedBarInstanceCount = 0
+  state.cachedHistogramInstanceCount = 0
+  state.cachedRangeInstanceCount = 0
+  state.cachedThickLineVertexCount = 0
+  state.cachedAreaVertexCount = 0
+  state.lastFillChartType = null
+  state.cacheSignature = null
+  state.transformedBars = []
+}
+
+/**
+ * Read the GL resource epoch from a program. Real programs expose a
+ * monotonically increasing `resourceGeneration` bumped by
+ * `initializeGpuResources()` (constructor + `recreate()`). Test mocks and
+ * lightweight stand-ins may omit it; they then share epoch 0, which keeps
+ * their existing cache-reuse semantics.
+ */
+const programResourceGeneration = (program: unknown): number => {
+  const generation = (program as { resourceGeneration?: unknown } | null)
+    ?.resourceGeneration
+  return typeof generation === 'number' && Number.isFinite(generation)
+    ? generation
+    : 0
+}
+
+const createCacheSignature = (
+  input: PricePassInput,
+  primarySeries: ChartSeriesInput,
+): PricePassCacheSignature => ({
+  chartType: input.chartType,
+  seriesId: primarySeries.id,
+  barCount: primarySeries.bars.length,
+  priceScaleMode: input.priceScaleMode,
+  histogramBase: input.histogramBaseValue ?? 0,
+  candleGeneration: programResourceGeneration(input.candleProgram),
+  barGeneration: programResourceGeneration(input.barProgram),
+  lineGeneration: programResourceGeneration(input.lineProgram),
+  areaGeneration: programResourceGeneration(input.areaProgram),
+  thickLineGeneration: programResourceGeneration(input.thickLineProgram),
+})
+
+const isSameCacheSignature = (
+  previous: PricePassCacheSignature | null,
+  current: PricePassCacheSignature,
+): boolean =>
+  previous !== null &&
+  previous.chartType === current.chartType &&
+  previous.seriesId === current.seriesId &&
+  previous.barCount === current.barCount &&
+  previous.priceScaleMode === current.priceScaleMode &&
+  previous.histogramBase === current.histogramBase &&
+  previous.candleGeneration === current.candleGeneration &&
+  previous.barGeneration === current.barGeneration &&
+  previous.lineGeneration === current.lineGeneration &&
+  previous.areaGeneration === current.areaGeneration &&
+  previous.thickLineGeneration === current.thickLineGeneration
 
 const ensureLineBuffer = (
   state: PricePassState,
@@ -895,8 +1010,30 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
 
   // ── Single-series primary rendering (uses all-bars buffer + viewport uniforms) ──
 
+  // Unified cache-validity invariant. The signature pins everything a cached
+  // geometry fill depends on (see PricePassCacheSignature). A cached buffer
+  // is reused only when the current request matches the last full fill; any
+  // structural/config/GPU-epoch change forces the full-rebuild branches.
+  const currentCacheSignature = createCacheSignature(input, primarySeries)
+  const cacheUsable = isSameCacheSignature(
+    state.cacheSignature,
+    currentCacheSignature,
+  )
+
+  // A pure viewport redraw: the caller asks for uniform-only refresh and no
+  // last-bar mutation is pending. A coalesced tick+viewport frame passes
+  // both `viewportOnly` and `lastBarOnly`; the instance branches below apply
+  // the last-bar patch (or escalate to a full rebuild for non-patchable
+  // types) instead of silently redrawing stale geometry.
   const isViewportOnly =
-    input.viewportOnly === true && state.lastFillChartType === input.chartType
+    input.viewportOnly === true &&
+    input.lastBarOnly !== true &&
+    cacheUsable
+
+  /** Record that the current request's geometry was just fully filled. */
+  const markCacheFilled = (): void => {
+    state.cacheSignature = currentCacheSignature
+  }
 
   // ── Price-transform types: renko / lineBreak / kagi / pointFigure ──
   //
@@ -960,6 +1097,7 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
         indexOffset,
       )
       state.lastFillChartType = input.chartType
+      markCacheFilled()
     }
 
     const drawMethod = isViewportOnly
@@ -1011,6 +1149,7 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
         input.thickLineProgram,
       )
       state.lastFillChartType = input.chartType
+      markCacheFilled()
     }
 
     const seriesColor = primarySeries.color ?? '#4aa8ff'
@@ -1100,6 +1239,7 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
     drawFieldLine('close', [r, g, b, 1.0])
 
     state.lastFillChartType = 'hlcArea'
+    markCacheFilled()
 
     return { yRange, primaryVisibleBars }
   }
@@ -1110,14 +1250,18 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
     const rangeType = input.chartType
     // highLow spans the bar's high..low; column spans base..close
     const columnBase = input.histogramBaseValue ?? 0
-    const canPartialFill =
+    // A last-bar patch is valid only against a cache produced for the exact
+    // current signature (type/series/count/mode/base/GPU epoch) with the
+    // expected instance count. Unlike the old predicate this also runs for a
+    // coalesced tick+viewport frame: the patch lands in the mirror/GPU and
+    // the cached draw then uses the fresh uniforms.
+    const canPatchLastBar =
       input.lastBarOnly === true &&
-      !isViewportOnly &&
-      state.lastFillChartType === rangeType &&
+      cacheUsable &&
       primarySeries.bars.length > 0 &&
       state.cachedRangeInstanceCount === primarySeries.bars.length
 
-    if (canPartialFill) {
+    if (canPatchLastBar) {
       updateLastBarRangeInstance(
         primarySeries.bars,
         input.candleProgram,
@@ -1132,12 +1276,13 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
         columnBase,
       )
       state.lastFillChartType = rangeType
+      markCacheFilled()
     }
 
-    const drawMethod =
-      isViewportOnly || canPartialFill
-        ? 'drawWithCachedBuffer'
-        : 'drawInterleaved'
+    // Full fills upload via drawInterleaved; patches and pure viewport
+    // redraws reuse the cached GPU buffer (patches already did bufferSubData).
+    const usedFullUpload = !canPatchLastBar && !isViewportOnly
+    const drawMethod = usedFullUpload ? 'drawInterleaved' : 'drawWithCachedBuffer'
     input.candleProgram[drawMethod](
       state.cachedRangeInstanceCount,
       {
@@ -1152,14 +1297,13 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
 
   if (input.chartType === 'histogram') {
     const histogramBase = input.histogramBaseValue ?? 0
-    const canPartialFill =
+    const canPatchLastBar =
       input.lastBarOnly === true &&
-      !isViewportOnly &&
-      state.lastFillChartType === 'histogram' &&
+      cacheUsable &&
       primarySeries.bars.length > 0 &&
       state.cachedHistogramInstanceCount === primarySeries.bars.length
 
-    if (canPartialFill) {
+    if (canPatchLastBar) {
       updateLastBarHistogramInstance(
         primarySeries.bars,
         input.candleProgram,
@@ -1172,12 +1316,11 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
         histogramBase,
       )
       state.lastFillChartType = 'histogram'
+      markCacheFilled()
     }
 
-    const drawMethod =
-      isViewportOnly || canPartialFill
-        ? 'drawWithCachedBuffer'
-        : 'drawInterleaved'
+    const usedFullUpload = !canPatchLastBar && !isViewportOnly
+    const drawMethod = usedFullUpload ? 'drawInterleaved' : 'drawWithCachedBuffer'
     input.candleProgram[drawMethod](
       state.cachedHistogramInstanceCount,
       {
@@ -1191,14 +1334,13 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
   }
 
   if (input.chartType === 'bar') {
-    const canPartialFill =
+    const canPatchLastBar =
       input.lastBarOnly === true &&
-      !isViewportOnly &&
-      state.lastFillChartType === 'bar' &&
+      cacheUsable &&
       primarySeries.bars.length > 0 &&
       state.cachedBarInstanceCount === primarySeries.bars.length * 3
 
-    if (canPartialFill) {
+    if (canPatchLastBar) {
       updateLastBarBarInstances(primarySeries.bars, input.barProgram)
     } else if (!isViewportOnly) {
       state.cachedBarInstanceCount = fillBarInstances(
@@ -1206,12 +1348,11 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
         input.barProgram,
       )
       state.lastFillChartType = 'bar'
+      markCacheFilled()
     }
 
-    const drawMethod =
-      isViewportOnly || canPartialFill
-        ? 'drawWithCachedBuffer'
-        : 'drawInterleaved'
+    const usedFullUpload = !canPatchLastBar && !isViewportOnly
+    const drawMethod = usedFullUpload ? 'drawInterleaved' : 'drawWithCachedBuffer'
     input.barProgram[drawMethod](
       state.cachedBarInstanceCount,
       {
@@ -1235,17 +1376,20 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
       ? input.chartType
       : 'candles'
 
-  // heikinAshi is excluded: its last bar depends on the previous HA bar's
-  // derived open/close, so it always takes the full-rebuild path.
-  const canPartialFill =
+  // heikinAshi is excluded from the partial path: its last bar's derived
+  // open depends on the previous HA bar's derived open/close, so patching
+  // only the last raw bar would leave stale derived geometry. It always
+  // takes the full-rebuild branch (including a coalesced tick+viewport
+  // frame, where the patch predicate is false and isViewportOnly is also
+  // suppressed by the pending last-bar request).
+  const canPatchLastBar =
     input.lastBarOnly === true &&
-    !isViewportOnly &&
+    cacheUsable &&
     candleType !== 'heikinAshi' &&
-    state.lastFillChartType === candleType &&
     primarySeries.bars.length > 0 &&
     state.cachedCandleInstanceCount === primarySeries.bars.length * 2
 
-  if (canPartialFill) {
+  if (canPatchLastBar) {
     updateLastBarCandleInstances(
       primarySeries.bars,
       input.candleProgram,
@@ -1258,12 +1402,11 @@ export const renderPricePass = (input: PricePassInput): PricePassResult => {
       input.candleProgram,
     )
     state.lastFillChartType = input.chartType
+    markCacheFilled()
   }
 
-  const drawMethod =
-    isViewportOnly || canPartialFill
-      ? 'drawWithCachedBuffer'
-      : 'drawInterleaved'
+  const usedFullUpload = !canPatchLastBar && !isViewportOnly
+  const drawMethod = usedFullUpload ? 'drawInterleaved' : 'drawWithCachedBuffer'
   input.candleProgram[drawMethod](
     state.cachedCandleInstanceCount,
     {

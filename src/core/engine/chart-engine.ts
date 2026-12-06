@@ -50,6 +50,7 @@ import {
 import {
   createPricePassState,
   renderPricePass,
+  resetPricePassCaches,
 } from '../render/webgl/passes/price-pass'
 import { renderVolumePass } from '../render/webgl/passes/volume-pass'
 import { AreaProgram } from '../render/webgl/programs/area-program'
@@ -72,7 +73,10 @@ import {
   spanAroundAnchor,
 } from './zoom-math'
 import type { SpanLimits } from './zoom-math'
-import { resolveTickRenderFlags } from './tick-render-path'
+import {
+  resolvePriceFramePath,
+  resolveTickRenderFlags,
+} from './tick-render-path'
 import { RafScheduler } from './raf-scheduler'
 import { DirtyFlags, hasDirtyFlag } from './dirty-flags'
 import { ChartStore } from './chart-store'
@@ -552,12 +556,19 @@ export class ChartEngine {
     this.thickLineProgram = new ThickLineProgram(this.webgl.gl)
 
     this.contextLossHandler = attachContextLossHandler(this.webgl, () => {
-      // On context restore: re-create GPU programs and mark everything dirty
+      // On context restore: re-create GPU programs and mark everything dirty.
       this.candleProgram.recreate(this.webgl.gl)
       this.barProgram.recreate(this.webgl.gl)
       this.lineProgram.recreate(this.webgl.gl)
       this.areaProgram.recreate(this.webgl.gl)
       this.thickLineProgram.recreate(this.webgl.gl)
+      // The programs now own fresh (empty) GPU buffers and their resource
+      // epochs changed. Drop every cached instance count / signature /
+      // transformed mirror in the price-pass state so the next frame is a
+      // guaranteed full batch rebuild — stale counts must never be drawn onto
+      // the new buffers. The pass additionally guards on the program
+      // generation in its cache signature as a race-proof backstop.
+      resetPricePassCaches(this.pricePassState)
       this.resize()
       this.markDirty(DirtyFlags.ALL)
     })
@@ -3142,18 +3153,20 @@ export class ChartEngine {
       DirtyFlags.GEOMETRY | DirtyFlags.INDICATORS,
     )
     const hasViewport = hasDirtyFlag(this.dirtyFlags, DirtyFlags.VIEWPORT)
-    // Live-tick incremental frame: only the last bar mutated, y-range and
-    // viewport are unchanged (a range-extending tick escalates to ALL before
-    // reaching here). GEOMETRY/VIEWPORT supersede LAST_BAR when also dirty.
-    const lastBarOnly =
-      hasDirtyFlag(this.dirtyFlags, DirtyFlags.LAST_BAR) &&
-      !hasGeometry &&
-      !hasViewport
+    // Compose the coalesced dirty-flag set into the price-pass strategy.
+    // LAST_BAR alone is the live-tick patch frame; VIEWPORT alone is the
+    // uniform-only cached redraw; when a tick and a pan/zoom share one frame
+    // (flags coalesce in the scheduler), both are forwarded so the last-bar
+    // patch is applied AND the cached buffer is redrawn with the new
+    // uniforms. GEOMETRY/INDICATORS always supersede the fast paths.
+    const framePath = resolvePriceFramePath(this.dirtyFlags)
+    const lastBarOnly = framePath.lastBarOnly
     if (hasGeometry || hasViewport || lastBarOnly) {
-      if (!lastBarOnly) {
+      if (!framePath.skipGridPass) {
         // Grid canvas: background fill + grid lines (renders BEHIND WebGL
         // candles). It depends only on layout + theme — never on bar data —
-        // so tick-only frames skip it (a y-range change escalates to ALL).
+        // so pure tick-only frames skip it (a y-range change escalates to
+        // ALL; a coalesced tick+viewport frame still repaints the grid).
         renderGridPass({
           ctx: this.gridContext,
           width,
@@ -3206,7 +3219,7 @@ export class ChartEngine {
         scaleMargins: this.latestProps.priceScale?.scaleMargins,
         inverted: this.latestProps.priceScale?.inverted,
         histogramBaseValue: this.latestProps.histogramConfig?.baseValue,
-        viewportOnly: hasViewport && !hasGeometry,
+        viewportOnly: framePath.viewportOnly,
         lastBarOnly,
         canvasPixelWidth: chartPixelW,
         canvasPixelHeight: chartPixelH,

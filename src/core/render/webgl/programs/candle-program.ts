@@ -220,6 +220,15 @@ export class CandleProgram {
   /** Pre-allocated interleaved buffer. Grows but never shrinks. */
   private interleavedData = new Float32Array(0)
 
+  /**
+   * GPU resource epoch: incremented every time the GL program/VAO/buffers are
+   * created — once in the constructor and again on every {@link recreate}
+   * after a WebGL context restoration. The price pass records this epoch in
+   * its cache signature so buffers uploaded against a lost context are never
+   * reused on the freshly created GPU objects.
+   */
+  resourceGeneration = 0
+
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
     this.initializeGpuResources()
@@ -229,9 +238,15 @@ export class CandleProgram {
   recreate(gl: WebGL2RenderingContext): void {
     this.gl = gl
     this.initializeGpuResources()
+    // The CPU staging mirror only backs uploads into the now-destroyed GPU
+    // buffer. Drop it so no stale instance bytes can be patched into the new
+    // empty buffer via bufferSubData; the next full fill re-creates and
+    // rewrites it from the current bars.
+    this.interleavedData = new Float32Array(0)
   }
 
   private initializeGpuResources(): void {
+    this.resourceGeneration += 1
     const gl = this.gl
     this.program = compileProgram(gl, CANDLE_VERT, CANDLE_FRAG)
 

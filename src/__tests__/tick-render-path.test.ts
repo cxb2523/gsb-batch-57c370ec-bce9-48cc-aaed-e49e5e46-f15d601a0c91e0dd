@@ -2,7 +2,10 @@ import { describe, expect, test } from 'bun:test'
 
 import { ChartStore } from '../core/engine/chart-store'
 import { DirtyFlags, hasDirtyFlag } from '../core/engine/dirty-flags'
-import { resolveTickRenderFlags } from '../core/engine/tick-render-path'
+import {
+  resolvePriceFramePath,
+  resolveTickRenderFlags,
+} from '../core/engine/tick-render-path'
 import { makeBars } from './fixtures'
 import type { ChartBar, NumericRange } from '../types'
 
@@ -236,5 +239,67 @@ describe('ChartStore.applyTick → render path integration', () => {
     const wideRange: NumericRange = { min: 0, max: 10_000 }
     const flags = decideFlags(store, 'BTC-USD', result.appended, wideRange)
     expect(flags).toBeNull()
+  })
+})
+
+describe('resolvePriceFramePath — coalesced frame composition', () => {
+  test('idle frame carries no fast path', () => {
+    const path = resolvePriceFramePath(DirtyFlags.NONE)
+    expect(path).toEqual({
+      lastBarOnly: false,
+      viewportOnly: false,
+      skipGridPass: false,
+    })
+  })
+
+  test('GEOMETRY forces the full rebuild and suppresses fast paths', () => {
+    const path = resolvePriceFramePath(
+      DirtyFlags.GEOMETRY | DirtyFlags.LAST_BAR | DirtyFlags.VIEWPORT,
+    )
+    expect(path.lastBarOnly).toBe(false)
+    expect(path.viewportOnly).toBe(false)
+    expect(path.skipGridPass).toBe(false)
+  })
+
+  test('INDICATORS dirty also supersedes the last-bar path', () => {
+    const path = resolvePriceFramePath(
+      DirtyFlags.INDICATORS | DirtyFlags.LAST_BAR,
+    )
+    expect(path.lastBarOnly).toBe(false)
+    expect(path.viewportOnly).toBe(false)
+  })
+
+  test('VIEWPORT alone is the uniform-only cached redraw', () => {
+    const path = resolvePriceFramePath(
+      DirtyFlags.VIEWPORT | DirtyFlags.OVERLAY | DirtyFlags.UI,
+    )
+    expect(path.lastBarOnly).toBe(false)
+    expect(path.viewportOnly).toBe(true)
+    expect(path.skipGridPass).toBe(false)
+  })
+
+  test('LAST_BAR alone is the patch frame and may skip the static grid', () => {
+    const path = resolvePriceFramePath(
+      DirtyFlags.LAST_BAR | DirtyFlags.OVERLAY | DirtyFlags.UI,
+    )
+    expect(path.lastBarOnly).toBe(true)
+    expect(path.viewportOnly).toBe(false)
+    expect(path.skipGridPass).toBe(true)
+  })
+
+  test('coalesced LAST_BAR + VIEWPORT patches AND redraws with new uniforms', () => {
+    // A tick arrived while a pan/zoom frame was pending (flags OR together
+    // in the scheduler). Both fast paths must be forwarded: the pass patches
+    // the last bar into the cached buffer and draws it with the new viewport
+    // uniforms; the grid must still repaint for the moved viewport.
+    const path = resolvePriceFramePath(
+      DirtyFlags.LAST_BAR |
+        DirtyFlags.VIEWPORT |
+        DirtyFlags.OVERLAY |
+        DirtyFlags.UI,
+    )
+    expect(path.lastBarOnly).toBe(true)
+    expect(path.viewportOnly).toBe(true)
+    expect(path.skipGridPass).toBe(false)
   })
 })

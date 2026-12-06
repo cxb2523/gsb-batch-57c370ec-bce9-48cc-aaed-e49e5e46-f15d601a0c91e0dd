@@ -146,7 +146,16 @@ describe('time axis tick planning', () => {
       }
     })
 
-    const ticks = plan(bars, 600)
+    const ticks = computeTimeAxisTicks({
+      bars,
+      viewport: fullViewport(bars),
+      chartWidth: 600,
+      measureText,
+      // The assertions below pin English month abbreviations; declare the
+      // locale explicitly so the test is deterministic on hosts whose
+      // runtime default locale is not English (e.g. zh-CN Windows).
+      locale: 'en-US',
+    })
     const labels = ticks.map((tick) => tick.label)
 
     expect(labels).toContain('2026')

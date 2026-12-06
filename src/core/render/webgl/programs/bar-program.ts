@@ -183,6 +183,13 @@ export class BarProgram {
   /** Pre-allocated interleaved buffer. Grows but never shrinks. */
   private interleavedData = new Float32Array(0)
 
+  /**
+   * GPU resource epoch: incremented on every GL resource (re)creation
+   * (constructor + {@link recreate} after context restore). Read by the
+   * price pass cache signature to invalidate uploads tied to a lost context.
+   */
+  resourceGeneration = 0
+
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
     this.initializeGpuResources()
@@ -192,9 +199,13 @@ export class BarProgram {
   recreate(gl: WebGL2RenderingContext): void {
     this.gl = gl
     this.initializeGpuResources()
+    // Drop the stale CPU staging mirror (its GPU buffer was destroyed with
+    // the lost context); the next full fill rebuilds and re-uploads it.
+    this.interleavedData = new Float32Array(0)
   }
 
   private initializeGpuResources(): void {
+    this.resourceGeneration += 1
     const gl = this.gl
     this.program = compileProgram(gl, BAR_VERT, BAR_FRAG)
 

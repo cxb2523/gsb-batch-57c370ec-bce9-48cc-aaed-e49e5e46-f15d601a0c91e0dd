@@ -97,6 +97,14 @@ export class LineProgram {
 
   private viewportHLocation!: WebGLUniformLocation | null
 
+  /**
+   * GPU resource epoch: incremented on every GL resource (re)creation
+   * (constructor + {@link recreate} after context restore). Read by the
+   * price pass cache signature. The line program uploads its points on every
+   * draw and has no cached CPU mirror.
+   */
+  resourceGeneration = 0
+
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl
     this.initializeGpuResources()
@@ -109,6 +117,7 @@ export class LineProgram {
   }
 
   private initializeGpuResources(): void {
+    this.resourceGeneration += 1
     const gl = this.gl
     this.program = compileProgram(gl, LINE_VERT, LINE_FRAG)
 

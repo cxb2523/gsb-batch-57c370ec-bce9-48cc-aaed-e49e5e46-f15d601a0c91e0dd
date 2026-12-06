@@ -1,4 +1,4 @@
-import { DirtyFlags } from './dirty-flags'
+import { DirtyFlags, hasDirtyFlag } from './dirty-flags'
 import type { ChartBar, NumericRange } from '../../types'
 import type { PriceScaleMode } from '../../types/viewport'
 
@@ -71,4 +71,57 @@ export const resolveTickRenderFlags = (
   return (
     input.flagsBefore | DirtyFlags.LAST_BAR | DirtyFlags.OVERLAY | DirtyFlags.UI
   )
+}
+
+/**
+ * Strategy handed to the price pass for one rendered frame, derived from the
+ * coalesced dirty-flag set.
+ *
+ * This is the single composition point for the incremental last-bar path and
+ * the viewport cached-redraw path. The invariants it encodes:
+ *
+ * - GEOMETRY / INDICATORS force a full geometry rebuild and supersede both
+ *   LAST_BAR and VIEWPORT (the pass receives neither fast-path flag).
+ * - VIEWPORT alone (pan/zoom) → `viewportOnly`: uniforms are refreshed and
+ *   no geometry is re-uploaded.
+ * - LAST_BAR alone (same-bucket tick, viewport unchanged) → `lastBarOnly`:
+ *   the pass rewrites/uploads only the last bar's instances (and itself
+ *   escalates to a full rebuild for types that cannot patch, e.g.
+ *   heikinAshi).
+ * - LAST_BAR + VIEWPORT coalesced (a tick arrived while a pan/zoom frame was
+ *   pending, or vice versa) → BOTH flags are passed. The pass patches the
+ *   last bar into the cached CPU mirror/GPU buffers and then redraws the
+ *   cached buffer with the NEW viewport uniforms — the tick must not be lost
+ *   behind the uniform-only redraw. `skipGridPass` stays false so the
+ *   Canvas2D grid/time axis is redrawn for the moved viewport.
+ */
+export type PriceFramePath = {
+  /** Forwarded as `lastBarOnly` to renderPricePass. */
+  lastBarOnly: boolean
+  /** Forwarded as `viewportOnly` to renderPricePass. */
+  viewportOnly: boolean
+  /**
+   * True only for a pure tick frame (LAST_BAR without VIEWPORT/GEOMETRY):
+   * the static grid pass and time-axis replan can be skipped. A coalesced
+   * tick+viewport frame must still repaint the grid.
+   */
+  skipGridPass: boolean
+}
+
+export const resolvePriceFramePath = (dirtyFlags: number): PriceFramePath => {
+  const hasGeometry = hasDirtyFlag(
+    dirtyFlags,
+    DirtyFlags.GEOMETRY | DirtyFlags.INDICATORS,
+  )
+  const hasViewport = hasDirtyFlag(dirtyFlags, DirtyFlags.VIEWPORT)
+  const hasLastBar = hasDirtyFlag(dirtyFlags, DirtyFlags.LAST_BAR)
+
+  const lastBarOnly = hasLastBar && !hasGeometry
+  const viewportOnly = hasViewport && !hasGeometry
+
+  return {
+    lastBarOnly,
+    viewportOnly,
+    skipGridPass: lastBarOnly && !hasViewport,
+  }
 }
