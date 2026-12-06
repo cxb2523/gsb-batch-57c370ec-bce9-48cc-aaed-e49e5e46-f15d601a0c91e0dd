@@ -1,0 +1,96 @@
+---
+title: MCP Apps
+summary: A chart inside an AI conversation. An MCP server whose tool answers with a { chart, props } spec, and a view on <swift-plot> that a host such as Claude or VS Code draws it in.
+order: 10
+---
+
+[MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview) let an MCP tool show its result as a web page inside
+the conversation. The host reads the page from the server as a `ui://` resource, runs it in a sandboxed iframe, and
+posts the tool's result to it. swiftplot ships an example server, in
+[`examples/mcp-app`](https://github.com/GusevP/swiftplot/tree/main/examples/mcp-app) of the repository, whose tool
+draws any of the sixteen easy charts.
+
+## The viewer
+
+The view is one HTML file: a `<swift-plot>` element, which `swiftplot/element/all` defines with every chart, and the
+`App` class of `@modelcontextprotocol/ext-apps`, which answers the host's handshake. When the tool's result arrives, its
+`structuredContent` becomes the element's spec:
+
+```js
+import './jitless.js';
+import 'swiftplot/element/all';
+import { App } from '@modelcontextprotocol/ext-apps';
+
+const chart = document.querySelector('swift-plot');
+const app = new App({ name: 'swiftplot viewer', version: '1.0.0' });
+app.ontoolresult = result => {
+  chart.spec = result.structuredContent;
+};
+await app.connect();
+```
+
+The SDK checks messages with zod, which probes for `new Function` as it loads unless told not to, and the host's
+policy reports that probe as a violation. `jitless.js` turns the probe off, and has to be imported before the SDK:
+
+```js
+import { config } from 'zod/v4';
+
+config({ jitless: true });
+```
+
+The result reaches the page by `postMessage`, which cannot carry a function, so a spec from the host is data only.
+Number formats are data, though: `"format": { "style": "currency", "currency": "EUR" }` on an axis, with the spec's
+`locale`, writes its values as money. The
+element checks that it is `{ chart, props }` and fires `swift-plot-error` when it is not, keeping the last chart;
+the view prints that message. Vite bundles the page with its script inline, since the host's default policy lets the
+page load nothing from elsewhere.
+
+## The tool
+
+The server registers the page as `ui://swiftplot/viewer.html` and a tool, `show_chart`, whose `_meta.ui.resourceUri`
+points at it. The tool takes the spec itself:
+
+```json
+{
+  "chart": "line",
+  "props": {
+    "data": [
+      { "day": 1, "visits": 120 },
+      { "day": 2, "visits": 180 },
+      { "day": 3, "visits": 150 }
+    ],
+    "x": "day",
+    "y": "visits"
+  }
+}
+```
+
+It answers with a line of text for hosts that show no page, and the spec as `structuredContent` for the view. A spec
+that is not a chart, such as a prop the chart does not have, comes back as a tool error that names it, so the model can
+correct the call:
+
+```text
+Not a swiftplot line chart: props must NOT have unevaluated properties: colour
+```
+
+## The schema as the tool's output
+
+What the tool returns as `structuredContent` is an easy chart as JSON, the shape `swiftplot/schema.json` describes:
+`chart` names the kind and `#/$defs/<chart>` holds its props. The server checks every spec against that schema with
+[ajv](https://ajv.js.org) before it answers. The view does not: ajv compiles a schema with `new Function`, which the
+host's policy blocks, and a spec that passed the server needs no second check.
+
+The tool's input schema leaves `props` open, which keeps the tool list a model reads small. A server that wants the
+model to see every prop can pass the whole schema, about 160 KB, as the input schema instead.
+
+## Run it
+
+```sh
+pnpm install
+pnpm --filter swiftplot build
+cd examples/mcp-app
+node build.mjs
+node server.mjs
+```
+
+The example's README shows the entries for Claude Desktop and VS Code.

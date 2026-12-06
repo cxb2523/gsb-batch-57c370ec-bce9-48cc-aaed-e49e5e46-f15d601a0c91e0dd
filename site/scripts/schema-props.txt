@@ -1,0 +1,77 @@
+data *
+xAxis line area bar scatter heatmap histogram boxPlot candlestick combo
+yAxis line area bar scatter heatmap histogram boxPlot candlestick combo
+zoom line area bar scatter histogram candlestick combo
+follow line area scatter candlestick combo
+grid line area bar scatter heatmap histogram boxPlot candlestick combo
+y2Axis line area bar scatter combo
+colors *
+theme *
+tooltip *
+a11y *
+table *
+legend *
+animate *
+dim *
+width *
+height *
+margin *
+description *
+locale *
+empty *
+hidden *
+focused line area bar scatter combo radar
+x line area bar scatter radar heatmap histogram boxPlot candlestick combo
+y line area bar scatter radar heatmap boxPlot
+y2 line area bar scatter
+series line area bar scatter
+rules line area bar scatter combo
+zones line area bar scatter combo
+brush line area bar scatter combo
+curve line area
+join line area
+dash line combo
+dashes line combo
+dashFrom line combo
+hit line combo
+sparkline line area
+compare line
+fill line funnel radar boxPlot
+errorBars line bar scatter
+stack area bar combo
+group bar combo
+cumulative line area bar histogram combo
+horizontal bar
+color bar
+shape scatter
+shapes scatter
+r scatter
+alpha scatter
+ring scatter
+tickWidth scatter
+label pie funnel radialBar
+value pie funnel radialBar heatmap sankey
+inner pie radialBar
+text bar pie funnel sankey treemap sunburst
+sweep pie radialBar
+center pie
+stroke pie
+strokeWidth pie
+max radialBar radar
+bins histogram
+up candlestick
+down candlestick
+open candlestick
+high candlestick
+low candlestick
+close candlestick
+lines combo
+bars combo
+y2Lines combo
+y2Bars combo
+blend sankey
+source sankey
+target sankey
+order sankey
+labels sankey
+shade treemap sunburst

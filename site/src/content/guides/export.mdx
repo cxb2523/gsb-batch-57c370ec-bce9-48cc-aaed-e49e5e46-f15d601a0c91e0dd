@@ -1,0 +1,178 @@
+---
+title: Export
+summary: A PNG of a chart with toBlob, from a chart, a React or Vue ref or a <swift-plot> element; a Download PNG button, and a picture at a fixed width.
+order: 15
+---
+
+## toBlob
+
+`toBlob(target, options?)` from `swiftplot` resolves a PNG `Blob` of the chart as it shows: its marks, on the canvas
+and on WebGL, the axis text, turned as shown when `rotate` turns it, labels, rules and the legend. The tooltip, the crosshair, the keyboard ring, the data
+table, a brush's selection and your own nodes in the overlay are left out. The picture is taken in the call, so a change made after it
+does not show.
+
+- `scale` is pixels of the picture per CSS pixel, by default the window's `devicePixelRatio`: `scale: 2` gives twice
+  the pixels.
+- `background` is a CSS colour under the chart, by default the theme's surface. Ask for `'transparent'` to get one.
+
+The target is what drew the chart:
+
+<div data-for="js">
+
+The handle `plot()` or a chart from data returned:
+
+```js
+import { toBlob } from 'swiftplot';
+import { lineChart } from 'swiftplot/charts';
+
+const chart = lineChart(el, { data: rows });
+const png = await toBlob(chart, { scale: 2 });
+```
+
+A [`<swift-plot>` element](/guides/custom-element) is taken too.
+
+</div>
+<div data-for="react">
+
+The ref of the component, typed `ChartRef` from `swiftplot`. It is one object for the component's life, so after the
+chart is rebuilt, as a changed `legend` or `zoom` does, it still exports the chart on screen:
+
+```tsx
+import { useRef } from 'react';
+import { toBlob, type ChartRef } from 'swiftplot';
+import { LineChart } from '@swiftplot/react';
+
+export function Chart({ rows }: { rows: { date: string; api: number }[] }) {
+  const chart = useRef<ChartRef>(null);
+  const png = () => toBlob(chart.current, { scale: 2 });
+  return <LineChart ref={chart} data={rows} />;
+}
+```
+
+The ref holds nothing else but `refresh()`, which reads the element's styles again: the chart is controlled through its props.
+
+</div>
+<div data-for="vue">
+
+A template ref of the component, typed `ChartRef` from `swiftplot`. It stays the same after the chart is rebuilt, as
+a changed `legend` or `zoom` does, so it exports the chart on screen:
+
+```vue
+<script setup lang="ts">
+import { ref } from 'vue';
+import { toBlob, type ChartRef } from 'swiftplot';
+import { LineChart } from '@swiftplot/vue';
+
+defineProps<{ rows: { date: string; api: number }[] }>();
+const chart = ref<ChartRef | null>(null);
+const png = () => toBlob(chart.value, { scale: 2 });
+</script>
+
+<template>
+  <LineChart ref="chart" :data="rows" />
+</template>
+```
+
+</div>
+
+## Before another tool captures the page
+
+`toBlob` takes the picture on screen, which may be a frame of the entrance; a focus on its way in or out is printed as
+settled, at its final dim and with the series it settles on on top. To capture the page with another tool, such
+as `dom-to-image` or a test's screenshot, await `whenSettled(target)` from `swiftplot` first: it takes what `toBlob`
+takes and resolves once the picture on screen is final, at once when nothing animates, else when the entrance, move,
+cross-fade or the ease of a focus's dim ends, waiting on a chart rebuilt meanwhile. A repaint put off to the next frame, such as a theme switched on
+the page or a wheel zoom, is made at once; it paints nothing else, and a tab hidden meanwhile ends the animation on its
+last frame.
+
+It rejects as `toBlob` does, so guard a ref that may not be mounted yet, and for a `<swift-plot>` wait for the element
+to be defined:
+
+```js
+import domToImage from 'dom-to-image';
+import { whenSettled } from 'swiftplot';
+
+async function capture(target, node) {
+  if (!target) return null; // a ref before mount, or after unmount
+  await document.fonts.ready;
+  await whenSettled(target);
+  return domToImage.toPng(node);
+}
+
+await customElements.whenDefined('swift-plot');
+const element = document.querySelector('swift-plot');
+await capture(element, element?.parentElement);
+```
+
+A chart whose host has no size has no room to draw, and `whenSettled` rejects for it rather than wait.
+
+An exporter that captures a region of the page has that region's element, not a ref to each chart in it. Give
+`whenSettled` the element: it waits for every chart under it that this copy of swiftplot made, `<swift-plot>` elements and open shadow roots included, passes over a chart with no
+room to draw, and resolves at once when there is none.
+
+```js
+await whenSettled(card);
+const png = await domToImage.toPng(card);
+```
+
+## A Download PNG button
+
+Wait for the page's fonts before the call, as the picture is taken at once and draws the axis text in the fonts
+loaded by then. Then give the blob a name through an object URL:
+
+```js
+async function download(chart) {
+  await document.fonts.ready;
+  const blob = await toBlob(chart, { scale: 2 });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'chart.png';
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+```
+
+[Download a PNG](/examples/download-png) is this button in each framework.
+
+## A fixed width
+
+The picture is the chart's own size times `scale`. For a picture of a width the page does not show, such as 1100 px
+for a report, draw a second chart off screen at that size, export it and destroy it. Turn `animate` off, or the
+picture is the first frame of its reveal:
+
+```js
+async function exportAt(props, width, height) {
+  const box = document.body.appendChild(document.createElement('div'));
+  box.style.cssText = 'position: fixed; left: -10000px; top: 0';
+  let copy;
+  try {
+    copy = lineChart(box, { ...props, width, height, animate: false });
+    await document.fonts.ready;
+    return await toBlob(copy, { scale: 2, background: '#ffffff' });
+  } finally {
+    copy?.destroy();
+    box.remove();
+  }
+}
+```
+
+## When it rejects
+
+`toBlob` always settles. It rejects with an error that starts `toBlob:`
+
+- `no chart is mounted`: `null`, a ref before the chart is mounted or after it is unmounted, or an element with no
+  chart.
+- `this chart is not registered with this copy of swiftplot`: the chart was destroyed, or made by another copy of
+  the library on the page. Import `toBlob` from the same `swiftplot` the chart came from; with two versions
+  installed, the wrapper's and the app's can differ.
+- `the chart has no room to draw`, and a picture under 1 or over 16384 pixels on a side.
+- `this window has no 2D canvas to draw on`: jsdom and happy-dom. Test pictures in a real browser.
+
+`whenSettled` rejects in the same words, starting `whenSettled:`, when no chart is mounted, when the chart is not
+registered, also when it is destroyed while it waits, and when it has no room to draw. The picture's size and the 2D
+canvas are checked by `toBlob` alone.
+
+## Where to go next
+
+- [`toBlob`](/reference/to-blob) in the reference.
+- [Custom element](/guides/custom-element): `<swift-plot>`, which `toBlob` takes as it takes a chart.

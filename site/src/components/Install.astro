@@ -1,0 +1,34 @@
+---
+import { frameworks } from '../codegen/index';
+import type { Framework } from '../scripts/preferences';
+import InstallLine from './InstallLine.astro';
+import ManagerPick from './ManagerPick.astro';
+
+interface Props {
+  packages?: string;
+}
+
+const { packages } = Astro.props;
+const snips: { for?: Framework; packages: string }[] = packages
+  ? [{ packages }]
+  : (Object.keys(frameworks) as Framework[]).map(fw => ({ for: fw, packages: frameworks[fw].packages }));
+---
+
+{
+  snips.map(snip => (
+    <div class="snip" data-for={snip.for} data-copy-scope data-pagefind-ignore>
+      <header>
+        <span>Install</span>
+        <ManagerPick />
+        <button type="button" data-copy>
+          Copy
+        </button>
+      </header>
+      <pre><InstallLine packages={snip.packages} /></pre>
+    </div>
+  ))
+}
+
+<script>
+  import '../scripts/copy';
+</script>

@@ -1,0 +1,8 @@
+.frame {
+  height: 240px;
+  margin: 8px 0;
+}
+
+.frame > div {
+  counter-reset: figure;
+}

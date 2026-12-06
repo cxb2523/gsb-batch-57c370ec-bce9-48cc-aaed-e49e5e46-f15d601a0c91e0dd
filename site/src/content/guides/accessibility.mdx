@@ -1,0 +1,109 @@
+---
+title: Accessibility
+summary: Keyboard access, what a screen reader is told, and a table of the values, on by default in the charts from data and one import away in plot().
+order: 13
+---
+
+import GuideExample from '../../components/GuideExample.astro';
+
+## The plot takes the keyboard
+
+Every chart from data can be reached with Tab. The plot is then a group a screen reader calls a chart, labelled by the
+chart's `description`, or by the names of its axes and series when there is none, with one line of help on the keys.
+An axis is named by its `label`, else by its field, whether or not it shows a title.
+The keys step through what is drawn:
+
+- Left and right arrows step along x. A step goes to the next row at least a pixel away, so a million points take
+  about as many presses as the plot is wide; Shift with an arrow goes one row at a time.
+- Page Up and Page Down jump a tenth of the plot, Home and End go to the first and the last row.
+- Up and down arrows move to the series above or below, at the nearest x.
+- Escape lets the point go.
+
+Charts drawn a shape per row, such as bars, slices, cells or nodes, step through their shapes in the order drawn.
+On bars lying down, `horizontal: true` on `barChart`, up and down arrows step through the categories and left and right
+change series, and the help text says so.
+In the nearest mode of `plot()` a line with `hit: true` is stepped row by row as well, and a nearest table lists its rows.
+A ring marks the point, the tooltip shows there as if the pointer were on it, the other series dim, and `onHover`
+gets it, until the pointer moves again. Only those keys, and only while the plot has focus, are taken from the page.
+
+<GuideExample id="keyboard-table" />
+
+## What is announced
+
+A polite live region reads what the tooltip shows at the point: the title, such as the date, then a line per series
+with its label and value, written as the tooltip writes them, so `locale` and a `format` reach it too. In the
+nearest mode it reads the text of the shape. When a step passes over rows closer than a pixel, a last line gives the
+least and the greatest of their values, `api, passed over: 120 to 164`, so a spike the line shows is heard. Moving to
+another series starts with its name. On a scatter or a bar chart with `errorBars`, a value is followed by the ends
+of its bar, in the format of the axis the bar runs along: `Mean: some, 7 (5 – 8)`.
+
+Dates are read as the tooltip's title writes them: daily rows, those sent as timestamps too, as dates with no time
+of day, `xAxis.unit` deciding instead where it is given, and in the zone of `xAxis.timeZone` where there is one. With `compare`, a row adds the earlier row's date and the change in percent.
+
+## The props, and the table
+
+`a11y` is on by default in the sixteen charts from data; `a11y: false` leaves the chart as an image with a text
+label. `table: true` adds a View data button, hidden until Tab reaches it, that shows the chart's values as a table
+over the plot: a column for x and one per series, a row per x of the window shown, 100 rows a page. A chart drawn a
+shape per row heads its columns with the names its tooltip gives, such as a slice's name, value and share, and gives a
+row per shape, except where series share a place: a bar chart's category, a radar's spoke or a scatter's x is one row,
+each series in its own column. A scatter whose error bars lie along x has a row per point, series after series. The
+cell of a value with an error bar holds its ends too, `7 (5 – 8)`, as the tooltip writes them.
+Escape closes it. The button and the table are left out of an exported picture.
+
+## In plot()
+
+`plot()` takes the same two as features. Each is given the tooltip's options, which is where the text comes from, and
+`table()` takes the button's text and the header of the x column:
+
+```js
+import { a11y, line, plot, table, time, tooltip } from 'swiftplot';
+
+const tip = { mode: 'x', title: ms => new Date(ms).toISOString().slice(0, 10), value: v => v.toFixed(0) };
+
+plot(el, {
+  x: time({ label: 'Date' }),
+  marks: [line({ x, y, color: '#2563eb', label: 'api' })],
+  description: 'Requests to the API in November',
+  use: [tooltip(tip), a11y(tip), table(tip, { x: 'Date' })],
+});
+```
+
+`a11y()` without `tooltip()` still announces: the text comes from the options it is given, not from the tooltip.
+See [`a11y()`](/reference/a11y) and [`table()`](/reference/table).
+
+`mount()` and `<Plot>` take them as features in `use` too, but `use` is read once, when the chart is made. As props,
+`tooltip` and `a11y` take the tooltip's options and `table` the same or `{ tip, label, x }`; a new tip of the same mode is read
+from then on and keeps the chart, while turning one on or off, or a new `label` or `x`, makes the chart again. Give
+each in one place, not both, which installs it twice:
+
+```js
+import { line, time } from 'swiftplot';
+import { mount } from 'swiftplot/charts';
+
+const chart = mount(el, {
+  x: time({ label: 'Date' }),
+  marks: [line({ x, y, color: '#2563eb', label: 'api' })],
+  tooltip: tip,
+  a11y: tip,
+  table: { tip, x: 'Date' },
+});
+const counted = { ...tip, value: v => `${v.toFixed(0)} requests` };
+chart.update({ tooltip: counted, a11y: counted, table: { tip: counted, x: 'Date' } }); // the same mode: the chart stays
+```
+
+On `<Plot>` they are the props of the same names.
+
+## One text for readers, tests and agents
+
+The live region and the table are plain DOM, written from the same rows as the tooltip. So what a screen reader says
+is what a test can assert on, and what an agent reading the page gets, with no canvas to decode:
+[Testing](/guides/testing) shows how.
+
+The keys and the live region are tested in Chromium, jsdom and happy-dom. They have been tried with VoiceOver on
+macOS, which reads them, and not yet with NVDA or JAWS, which [the status page](/status) lists as open.
+
+## Where to go next
+
+- [Testing](/guides/testing): the live region and the table in jsdom and happy-dom.
+- [Interaction](/guides/interaction): the tooltip whose text is announced.

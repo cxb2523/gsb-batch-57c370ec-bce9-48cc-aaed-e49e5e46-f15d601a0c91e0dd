@@ -1,0 +1,288 @@
+---
+title: Interaction
+summary: The legend, the tooltip, zoom and the brush are features you add in use; clicks and the pointer come back through callbacks.
+order: 3
+---
+
+import GuideExample from '../../components/GuideExample.astro';
+
+## Features
+
+A feature is a function you import from `swiftplot` and list in `use`:
+
+```js
+import { legend, plot, tooltip, zoom } from 'swiftplot';
+
+plot(el, {
+  ...options,
+  use: [legend(), tooltip({ mode: 'nearest', text: label => label }), zoom()],
+});
+```
+
+`use` is read once, when the chart is created. `update()` does not take it: to add or drop a feature, create the
+chart again, or in React and Vue change the component's `key`.
+[Updates and animation](/guides/updates-and-animation#change-the-features) shows how. `mount()` and `<Plot>` take the
+tooltip as a prop instead, which follows an update: see [The tooltip as a prop](#the-tooltip-as-a-prop).
+
+In Vue, `onHiddenChange`, `onViewChange` and `onPointerChange` below arrive as the `update:hidden`, `update:view` and
+`update:pointer` events, so `v-model:hidden` and the like work, and `onClick`, `onLayout` and `onHover` as `click`,
+`layout` and `hover`.
+
+## Legend and hidden series
+
+`legend()` lists each labelled series above the plot. Pointing at an entry focuses its series, and a click, a tap,
+Enter or Space hides or shows it; `legend({ toggle: false })` turns that off. A label wider than the plot ends in an
+ellipsis. The rows of entries stop at what fits in a third of the chart's height, or at `legend({ rows: 2 })`, and the
+rest go behind "+N more".
+
+<GuideExample id="guide-plot" />
+
+`hidden: ['API']` leaves out the series a legend lists under that id, which is a mark's `group`, or its `label`.
+`onHiddenChange(hidden)` reports each change the legend makes. An automatic domain fits the series shown; `fit: 'all'`
+on an axis holds it still.
+
+A series is focused while the pointer is on its legend entry, or on the series itself with `tooltip()` in `use`. Focus
+shows only with `dim` below 1: `dim: 0.3` draws the other series at that share of their opacity meanwhile.
+
+`focused: 'API'` focuses a series from the app, by the id `hidden` uses, such as from a list of your own beside the
+chart: it is drawn on top at full strength and the others at `dim`, while the pointer and the legend focus none. One
+they focus wins until they leave it, and the prop shows again; `null` focuses none. The charts from data take it on a
+line, area, bar, scatter, combo or radar chart, and throw on the charts of a single mark, such as a pie, whose ids are
+its parts. [Dashed forecasts](/examples/line-dashed) sets it from buttons of its own.
+
+## Series names
+
+A chart from data names each series by its field. To show another name, give the field as `{ field, label }` in `y`
+or `y2` of a line, area, bar or scatter chart, the `y` of a radar, or `lines`, `bars`, `y2Lines` and `y2Bars` of a
+combo chart. The label is what the legend, the tooltip and the default description show, and the axis title when it is
+the axis' only series; an axis has no other title unless `xAxis.label` or `yAxis.label` gives one. A field given by name stays the series' id, so `hidden: ['jobs']` still hides Background jobs
+below; a series read by an accessor goes by its label. See [Series named apart from their fields](/examples/line-labels).
+
+<GuideExample id="line-labels" />
+
+## Tooltip
+
+`tooltip()` comes in two modes:
+
+- `{ mode: 'nearest', text }` shows what is nearest the pointer, within 20 px, or a dot the pointer is inside.
+  `text(label, x, y, row)` gets the label of the mark hit, its x and y, and its row, so you can read more values from
+  your own columns.
+- `{ mode: 'x', title, value }` shows a row for each labelled line and area at the pointer's x, under a crosshair.
+  `title(x)` writes the first line, and `value(y, axis, label)` each series' value, told whether it is on `y` or `y2` and the series' label.
+
+Each row is written in the theme's `text` colour after a small swatch of its series' colour, so a pale series stays
+readable on the tooltip's box; the title line of the x mode has none. The swatch is outlined in the theme's `border`,
+keeps its colour in forced-colours mode and is hidden from screen readers, which read the row's text.
+
+The candlesticks below are a `candlestickChart`, which comes with a tooltip in the nearest mode: it writes the date of the
+candle and its four prices. A pointer anywhere on a candle hits it, and a nearest tooltip in `plot()` gets its row, to
+read the four values from your own columns.
+
+<GuideExample id="candlesticks" />
+
+A click on the plot pins the tooltip shown there: it stays while the mouse moves on, over the legend or off the chart,
+until a click elsewhere on the plot moves it or lets it go, a press off the chart or Escape lets it go, or the chart's
+next resize or update of anything but `pointer` and the callbacks. On a touch screen a tap shows the tooltip, and it stays after the finger lifts in the same way.
+A pen behaves as a mouse.
+
+The keyboard moves a point of its own: with [`a11y`](/guides/accessibility) the arrow keys show the tooltip, the
+crosshair and `onHover` at the point they step to, until the pointer moves again.
+
+### The tooltip as a prop
+
+`mount()` and `<Plot>` take `tooltip` as a prop beside `a11y` and `table`, given the tooltip's options. A `text` or a
+`title` that closes over the data then follows it: a new tip of the same mode is read from then on, the open tooltip
+writes the new text and the chart stays; a tip of the other mode makes the features again, and `undefined` removes
+the tooltip. One tip can serve all three:
+
+```js
+import { mount } from 'swiftplot/charts';
+
+const texts = days => {
+  const tip = {
+    mode: 'x',
+    snap: x => Math.min(Math.max(Math.round(x), 0), days.length - 1),
+    title: i => days[i] ?? '',
+    value: v => v.toFixed(0),
+  };
+  return { tooltip: tip, a11y: tip, table: { tip, x: 'Day' } };
+};
+const chart = mount(el, { x, y, marks, ...texts(days) });
+chart.update({ marks: newMarks, ...texts(newDays) }); // the same mode: the chart stays, the text follows
+```
+
+`use` is still read once: `use: [tooltip(tip)]` keeps the tip it was given, and with the prop as well the chart has
+two tooltips. The easy charts' `tooltip` is the `true` or `false` that turns theirs on; this one is a tip.
+[React and Vue](/guides/react-and-vue#plot) has the same as props of `<Plot>`.
+
+## Numbers in a locale
+
+`locale`, a language tag such as `'de-DE'` or a list of them as `Intl.NumberFormat` takes it, writes a chart's numbers
+with that locale's separators, each to the precision it has without one. On a chart from data that is the ticks, the
+tooltip's values, bin edges, shares and the ends of a colour strip; in `plot()` it is the ticks of a linear or `log()`
+axis, the shares `arcs()` and `funnel()` write, the rings of `radar()` and the ends of a colour strip, while a
+`tooltip()` writes what its own functions return. It writes dates too: the ticks of a time axis by the fields of
+their step, and on a chart from data the tooltip's titles and a bar chart's date categories. A `format` function you
+pass is left alone, and a `format` of `Intl.NumberFormatOptions` is written in the locale. Left out, ticks are written
+as `String` writes them, the other numbers of a chart from data as in `'en-US'`, and dates as they were before.
+`update({ locale })` writes them again with no new data. See [Numbers and dates in a locale](/examples/bar-locale).
+
+<GuideExample id="bar-locale" />
+
+## Zoom and pan
+
+`zoom()` zooms x about the pointer on ctrl or cmd and the wheel, or a trackpad pinch, and pans on a drag. A double click
+or a double tap shows the whole domain again. On a touch screen two fingers pinch and pan, and one scrolls the page.
+
+- `axes: 'y'` or `'xy'` zooms other axes than x. A scatter chart zooms both unless told otherwise.
+- `wheel: 'plain'` zooms on a plain wheel, and `wheel: false` not on the wheel at all.
+- `drag: 'shift'` pans only with shift held.
+- `min` and `max` limit the x span a gesture reaches, in axis units (milliseconds on a time axis): `min` the narrowest
+  the wheel, a pinch and `brush({ zoom: true })` show, `max` the widest the wheel and a pinch zoom out to. A view already
+  past a limit, such as the whole domain at first or after a double click, stays until a gesture moves back inside it.
+  [Candlesticks with zoom](/examples/candlesticks-zoom) zooms in to three days at most.
+
+On bars lying down, `horizontal: true` on `barChart`, zoom and brush act on y, the axis of the categories, where
+category `i` sits at `i` counting from the top, or from the bottom with `yAxis: { reverse: true }`.
+
+A mouse drag with `axes: 'xy'` pans x alone until it has moved 8 px up or down, so panning level keeps a y axis
+with `fit: 'window'` fitting. Panning up or down, or zooming y, gives both y axes a window of their own, which stops the
+fitting. Two fingers on a touch screen have no such threshold.
+
+Over the plot a ctrl or cmd wheel never reaches the page unless `wheel: false`, and with `wheel: 'plain'` a plain wheel
+reaches it only when the view cannot move further. Without `zoom()` the chart adds no listener that keeps the page from
+scrolling; with it the chart takes `touch-action: pan-x pan-y`, so one finger still scrolls the page.
+
+The window shown is the `view` option, `{ x?: [lo, hi], y?: [lo, hi], y2?: [lo, hi] }` in axis values.
+`onViewChange(view)` reports it after a gesture or a move of `follow`, never after `update()`. With `fit: 'window'` on
+the y axis, y fits what the x window shows.
+
+`follow()` in `use`, or `follow: true` on a line, area, scatter, candlestick or combo chart, keeps an x window on the
+newest data, as a chat log keeps to its last line: when new data comes while the window's right edge is at the newest
+x, the window moves to the new end at the same width and `onViewChange` reports it. A window panned back stays, one
+panned to the end again follows, and nothing moves while a pointer is pressed on the chart. An x with no window grows
+with the data as without it, and an x of text throws. Zoomed in on its newest readings, [Live updates](/examples/line-live)
+keeps to them. Given a `view` that ends at the newest x, a chart follows from the start:
+
+```js
+lineChart(el, { data: rows, zoom: true, view: { x: [40, 59] }, follow: true });
+```
+
+## Brush
+
+`brush()` reports a range. A drag draws a rectangle, and `onSelect` gets the range in axis values on release. The
+rectangle stays until the next press on the plot, a zoom or pan, a resize or change of pixel density, a hidden series,
+or an update of anything but `pointer` and the callbacks, and `onSelect` then gets `null`. `brush({ zoom: true })`
+instead shows the range brushed and drops the rectangle at once, with no `null` after it. With `zoom()` beside it, a
+plain drag brushes and shift and a drag pans. A brush takes the mouse and a pen only.
+
+The chart below is a `lineChart` with `brush` and `zoom`, which add both features, the brush with `zoom: true`:
+
+<GuideExample id="line-brush" />
+
+Drag across the chart to zoom into what you mark out, and double-click to see it all again.
+
+## Clicks and the pointer
+
+`onClick(hit, at)` gets what is within 20 px of a click on the plot or a dot it is inside, or `null`, and the axis
+values at the click. A click that ends a drag is not one. `selected: [{ id: 'API', rows: [3] }]` picks rows out: they stay at full strength
+and, while nothing is focused, the other rows are drawn at `dim`. Bars and dots outline the rows picked. A line or an
+area is one shape, so picking any of its rows draws the whole of it at full strength.
+
+`row` is the row's place in its mark, which `selected` takes; a chart from data may sort or split the rows, so it is not
+always the row's index in `data`. On a chart from data the hit given to `onClick` and `onHover` also has `source`, the
+index in `data` (for columns, into the columns) of the one row that was hit, to read that row by. It is `undefined`
+where what was hit stands for no single row, such as a histogram bin or a stack's total, and `plot()` and `mount()`
+leave it out. [Click to pin](/examples/click-pin) names each cafe by `source` and picks it out by `row`.
+
+A line answers the pointer only when asked: `hit: true` on `lineChart` and on `comboChart`'s lines, or
+`line({ hit: true })`, gives `onHover`, `onClick` and the cursor the row of the line within 20 px, wherever no other mark
+answers. On a step line that is the row whose level the step holds there, on another line the nearer end of the
+segment, and `hit.mark.label` names the line. The tooltip of `lineChart` still reads at the pointer's x. In
+[Rows from a step line under the pointer](/examples/line-hit) a Kaplan–Meier step gives its month, its share and the
+number at risk.
+
+Error bars answer within 4 px of their stem or caps, ahead of the bar or dot they stand on, and a scatter's
+`shape: 'tick'` within 20 px, as a dot does; both give the row they stand for, so in
+[A forest plot](/examples/forest-plot) a study's interval and its marker reach `onHover` with the same row.
+
+`pointer: { x, y }` makes `tooltip()` show as if the user's pointer were there, and `onPointerChange` reports the
+user's, with `null` as it leaves. Two charts can follow each other that way:
+
+```ts
+const charts = [a, b].map((el, i) =>
+  plot(el, {
+    ...options,
+    onPointerChange: p => charts[1 - i]!.update({ pointer: p }),
+    use: [tooltip(tip)],
+  }),
+);
+```
+
+## Drawing over the chart
+
+`chart.overlay` is an element over the whole chart, under its tooltip, for your own DOM: markers, labels, or a tooltip of
+your own with `tooltip()` left out. `onLayout` and `onHover` say where to put it, in CSS pixels from the chart's top left
+corner.
+
+- `onLayout(layout)` gets `{ width, height, margin, frame }`, and on a chart with axes what each shows, `x`, `y` and `y2`
+  as `{ domain, ticks }`, and the functions `xPx(x)`, `yPx(y, axis)`, `xValue(px)` and `yValue(px, axis)`, all in the
+  axes' own values. It is called after the first paint and whenever the geometry changes, and not while the chart has no
+  room. Each layout is a new frozen object and keeps converting by its own geometry.
+- `onHover(hover)` gets `{ px, py, hit }` as the pointer moves over the plot, and again when a zoom, new data or a resize
+  changes what is under it at rest. `hit` is the one `onClick` gets, with the `px` and `py` it is anchored at, such as a
+  dot's centre; it is `null` with nothing within 20 px and no dot the pointer is inside, and a line or an area answers
+  no pointer. `onHover(null)` comes once as the pointer leaves the plot or a drag starts.
+
+The first `onLayout` runs inside `plot()`, before you have the chart. To place something in `chart.overlay` from it, take
+the chart first and set it with `update()`, which calls it with the current layout:
+
+```js
+const chart = plot(el, options);
+const marker = chart.overlay.appendChild(document.createElement('span'));
+const tip = chart.overlay.appendChild(document.createElement('div'));
+marker.style.position = tip.style.position = 'absolute';
+marker.textContent = 'Target';
+
+chart.update({
+  onLayout({ xPx, yPx }) {
+    marker.style.left = `${xPx(20)}px`;
+    marker.style.top = `${yPx(50)}px`;
+  },
+  onHover(hover) {
+    const hit = hover?.hit;
+    tip.hidden = !hit;
+    if (!hit) return;
+    tip.textContent = `${hit.x}, ${hit.y}`;
+    tip.style.left = `${hit.px}px`;
+    tip.style.top = `${hit.py}px`;
+  },
+});
+```
+
+The charts from data take both callbacks and have the same `overlay`, which stays, with its children, when a changed
+feature creates the chart again. [Your own markers and tooltip](/examples/overlay-tooltip) is such a chart.
+
+Either callback may set the options that draw the chart without looping: data or marks made anew with equal values report
+nothing. An axis's `to` and `from` must stay the same functions, though. `onLayout` compares them by identity, so an axis
+that makes them in each update, set from `onLayout`, would report without end. `log()` already keeps them. Data
+written in place and passed as a new view or array is compared by a copy of the hovered mark's, which for a list over
+1,000 values is a sample: a write to a row neither hovered nor sampled reports nothing. New data in a new array is
+compared whole.
+
+The overlay lets the pointer through. A child you give `pointer-events: auto`, such as a button, takes it:
+
+- `onHover`, `onPointerChange` and the built-in tooltip go on over it as over the plot. The cursor is its own, and a touch
+  on it reports no hover.
+- A click, the wheel, a drag, a brush, a double click or a pinch on it is its own and does not reach the chart. A pan begun
+  on the plot goes on across it.
+- While it is pressed and the pointer stays in the chart, no hover is reported and the last one stays, so an element you
+  show from `onHover` is not taken away under the press. A pointer that leaves the chart, or whose press the browser
+  cancels, reports `null` as usual, and new data of the hovered mark reports what is then under it. The
+  built-in tooltip hides until the mouse or pen is released.
+
+## Where to go next
+
+- [Updates and animation](/guides/updates-and-animation): changing a chart once it is drawn.
+- The reference for each feature: [`legend()`](/reference/legend), [`tooltip()`](/reference/tooltip),
+  [`zoom()`](/reference/zoom) and [`brush()`](/reference/brush).

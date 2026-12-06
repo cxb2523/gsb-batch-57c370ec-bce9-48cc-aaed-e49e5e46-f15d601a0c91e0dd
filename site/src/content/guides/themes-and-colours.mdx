@@ -1,0 +1,235 @@
+---
+title: Themes and colours
+summary: Colours and a font set once in CSS for every chart, the light and dark themes, CSS variables as colours, the series palettes, gradients and the other blends a mark can be painted with, and a heatmap's colour scale.
+order: 5
+---
+
+import GuideExample from '../../components/GuideExample.astro';
+
+## Set it once in CSS
+
+The charts from data take their colours from CSS variables, and every chart, `plot()` included, its text size, read at
+the chart's element, so a rule on any element around the charts sets them for every chart under it:
+
+```css
+:root {
+  --swiftplot-text: #1e293b;
+  --swiftplot-muted: #64748b;
+  --swiftplot-grid: #e2e8f0;
+  --swiftplot-color-1: #0d9488;
+  --swiftplot-color-2: #f59e0b;
+  --swiftplot-font-size: 13px;
+  font-family: Inter, system-ui, sans-serif;
+}
+```
+
+| Variable                                    | Colours or sets                                                                                                          |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `--swiftplot-text`                          | the theme's `text`: the axis text and the legend, among others                                                           |
+| `--swiftplot-muted`                         | the theme's `muted`: the tick marks, the crosshair, the brush and a donut centre's caption, among others                 |
+| `--swiftplot-grid`                          | the theme's `grid`: the grid lines                                                                                       |
+| `--swiftplot-surface`, `--swiftplot-border` | the theme's `surface` and `border`: the tooltip's box, among others; `surface` is also `toBlob`'s background             |
+| `--swiftplot-color-1` to `-8`               | the series colours in order, each slot on its own; a slot left unset keeps `palette`, or `paletteDark` on the dark theme |
+| `--swiftplot-font-size`                     | the size of the chart's text, `12px` when unset                                                                          |
+
+A value is any colour the browser takes, `light-dark()` and another variable included. One that names another variable,
+`--swiftplot-text: var(--kit-text)`, is resolved on the element the rule is on, so put the rule on the element that
+holds the kit's variables or one inside it.
+
+A prop wins over a variable, and a variable over the built-in default:
+
+- `theme` as an object is used as given, and the five theme variables are not read. `'auto'`, `'light'` and `'dark'`
+  pick the light or dark theme, and the variables replace the colours they set.
+- `colors`, given, is used as given. Left out, the colour slots are read whatever `theme` is.
+- A heatmap's colour scale is its `color`, which the variables do not change.
+
+`Plot` and `mount()` read the five theme variables too; their marks' colours are the app's. `plot()` reads none of the
+colour variables, only `--swiftplot-font-size`.
+
+### The font
+
+A chart's text is in the font family of its element, inherited from the page as any text is, `plot()` included: a
+page that sets no font gives its charts the browser's default, as it gives its own text. The size is
+`--swiftplot-font-size`, a length in `px`, and the page's own `font-size` does not change it. Any other value is
+`12px`, with one warning on the console. The size scales the widths the chart measures its labels by and the gaps and
+boxes around them, as well as the text. A web font still loading is measured as its fallback, and the chart measures
+again once it has loaded.
+
+### Read again
+
+The chart reads its element's style when it is made. It reads it again by itself when an attribute of `<html>` or
+`<body>` changes, at most once a frame, so a theme switch's class there is followed with no call from the app. A
+change it cannot see, such as a class toggled on an element around the chart, is read by `refresh()`:
+
+```js
+section.classList.add('brand');
+chart.refresh();
+```
+
+The text takes an ancestor's new family at once, as inherited text does; the colours, the size and the layout, the
+margins and which labels fit, follow `refresh()`. It repaints only if something changed. `refresh()` is on the
+handle of every chart from data, of `mount()` and of `<swift-plot>`, and on the ref of a React or Vue component.
+`plot()` reads none of the colour variables and has no `refresh()`: `chart.update({ theme: { ...theme } })` reads its
+font and `--swiftplot-font-size` again, and the CSS variables its colours name.
+
+[Colours and a font set once in CSS](/examples/css-defaults) themes two charts with one rule, and re-brands one of
+them with a class and `refresh()`.
+
+## Themes
+
+A theme holds the chart's own colours, not the data's:
+
+- `text` for the axis text and the legend;
+- `muted` for the tick marks;
+- `grid` for the grid lines;
+- `surface` and `border` for the tooltip's box, `border` also outlining the swatch of a series' colour before each of
+  its rows, which are written in `text`. `surface` is also the middle of a ringed point.
+
+`swiftplot` exports two, `light` and `dark`. `plot()` takes `light` unless its `theme` is given, and never guesses dark
+mode: the app picks the theme. Series colours belong to the marks, so the app picks those too. `paletteDark` has the
+same eight hues as `palette`, each with a contrast of 3:1 on `dark.surface`.
+
+```ts
+import { dark, light, line, palette, paletteDark, plot } from 'swiftplot';
+
+const scheme = matchMedia('(prefers-color-scheme: dark)');
+const themed = (isDark: boolean) => ({
+  theme: isDark ? dark : light,
+  marks: [line({ x: day, y: api, color: (isDark ? paletteDark : palette)[0]!, label: 'API' })],
+});
+const chart = plot(el, themed(scheme.matches));
+scheme.addEventListener('change', e => chart.update(themed(e.matches)));
+```
+
+A theme is a plain object, so your own is one too, such as `theme: { ...dark, grid: '#262626' }`. Replacing it with
+one of other colours repaints the chart and restyles its text.
+
+The charts from data, in `swiftplot/charts`, pick for themselves. Their `theme` defaults to `'auto'`, which takes the
+first of these that decides:
+
+1. The computed CSS `color-scheme` of the chart's element, word by word: `dark` without `light`, as in `dark` or
+   `only dark`, gives the dark theme, and `light` without `dark` the light one.
+2. A theme switch's marker on `<body>`, then on `<html>`: the class `dark` or `light`, or `data-theme`,
+   `data-mantine-color-scheme`, `data-bs-theme` or `data-color-scheme` set to `dark` or `light`.
+3. The system setting, when the `color-scheme` holds both words. The chart listens to it and switches with it.
+4. Otherwise light, as for `normal`.
+
+Every chart from data watches the attributes of `<html>` and `<body>`, whatever its `theme`. When one changes, it works
+`'auto'` out again and reads its CSS variables again, at most once a frame, and repaints only if a colour has changed. So
+a switch that sets a class or an attribute there is followed with no `update` from the app, and so is a `color-scheme`
+or a variable that a rule sets under one. `'light'`, `'dark'` or a theme object fixes the theme. Their `colors` default
+to the `--swiftplot-color-` variables where set, else `palette`, or `paletteDark` on the dark theme.
+
+The React and Vue components of those charts do the same, and so do `Plot` and `mount()`: their `theme` takes the same
+values and defaults to `'auto'`. Their marks' colours are still the app's to pick. `plot()` itself stays light unless
+its `theme` is given.
+
+The charts on this site follow the theme switch in the top bar. On a dark page they take the dark theme and the site's
+own dark colours, and `paletteDark` where the code uses `palette`.
+
+## CSS variables
+
+A colour may name a CSS variable, such as `color: 'var(--brand)'` or `theme: { ...dark, grid: 'var(--line, #333)' }`: a
+mark's colour, a gradient's stops, the theme's colours and `colors` on the charts from data. It is read at the chart's
+element, so a variable set on any element around it counts, and the legend and the tooltip show the same colour.
+
+Any colour the browser takes works the same way, bare or in a variable: `oklch(0.7 0.15 250)`, or
+`light-dark(#1e293b, #e2e8f0)`, which takes the side of the `color-scheme` at the chart's element. A variable that
+holds bare channels, as shadcn's older themes write them (`--primary: 222.2 47.4% 11.2%`), goes inside its function:
+`hsl(var(--primary))`, or `rgb(var(--x) / 0.5)` for `--x: 255 0 0`.
+
+- Bare channels are not a colour: `var(--primary)` alone draws in the theme's `muted` and warns.
+- The stops of `sequential()` are `#rgb` or `#rrggbb` only.
+- A mark of your own may set `ctx.fillStyle` and `ctx.strokeStyle` to a variable. In a gradient it makes itself,
+  `addColorStop` takes no variable or `light-dark()`.
+- A variable with no value and no fallback draws in the theme's `muted`, with a warning on the console. It does not throw.
+
+A value is read once and kept. After changing a variable, call the chart's `refresh()`, which `plot()` has not, or replace
+`theme` with another object, even one of the same colours, and the chart reads every variable again and, if one has changed, repaints:
+
+```js
+document.documentElement.style.setProperty('--brand', '#22d3ee');
+chart.update({ theme: { ...theme } });
+```
+
+So in React keep the theme object outside the component or in `useMemo`: an inline one reads the variables on each render.
+[Light and dark by CSS variables](/examples/css-variables) switches a chart that way in each framework.
+
+The charts from data read the variables again by themselves when an attribute of `<html>` or `<body>` changes, the
+`style` that `setProperty` writes above included. A variable changed anywhere else, such as on an element nearer the
+chart, needs `refresh()` or a new theme object. A copy of `dark` needs `colors: paletteDark` or your own `colors`:
+only `dark` itself brings `paletteDark` by default.
+
+## Series colours
+
+`palette` is eight colours for eight series, to be given out in order. The order keeps neighbours apart for
+colour-blind readers, and each colour has a contrast of 3:1 on white.
+
+`colors` on a chart from data takes a list, given out in order and repeated when there are more series, or an object by
+series id, keyed as `hidden` is: a series, a radar's shape, a pie's slice or a funnel's stage by its name, a sankey's
+node by its name and a treemap's or a sunburst's colour by the name of its top branch. An object keeps each colour on
+its series whatever order the data comes in, and a series it leaves out keeps its slot: `--swiftplot-color-N` where
+that is set, else `palette`, or `paletteDark` on the dark theme. An id that nothing has does nothing. A histogram, a
+box plot and candlesticks take a list only.
+
+```js
+scatterChart(el, { data: plants, series: 'kind', colors: { palm: '#16a34a' } }); // fern and ivy keep slots 1 and 2
+sankeyChart(el, { data: budget, colors: { Savings: '#16a34a' } });
+```
+
+A sankey given a list colours its nodes in the order the links first name them. [Sankey](/examples/sankey) colours
+Savings green with Savings in green, and [Scatter by group](/examples/scatter-groups) gives each kind of plant its
+colour by name.
+
+A treemap or a sunburst gives each root a colour from `colors`, or each child of a single root. The `sunburstChart`
+below has four roots and leaves `colors` out, so it takes `palette`, or `paletteDark` on the dark theme; Colours gives
+it this site's three colours and an amber instead. The rings under a root are lighter steps of its colour, and Shade
+replaces them with one run from the full colour at the centre to that opacity at the rim.
+
+<GuideExample id="sunburst" />
+
+## Gradients
+
+`gradient(from, to, toward)` blends two stops in a direction on the screen: `'down'`, `'up'`, `'right'` or `'left'`,
+and `'down'` when left out. A stop is a CSS colour, or a number for the mark's own colour at that opacity, so
+`gradient(0.4, 0)` fades a mark's colour out downwards. `brand` is the cyan-to-violet blend, from left to right.
+
+A blend goes in `area({ fill })`, `bar({ fill })`, `box({ fill })`, `line({ stroke })` and `line({ fill })`.
+`line({ fill: true })` is a faint fade of the line's own colour under it. `color` stays the one colour that a legend
+and a tooltip show.
+
+```js
+import { area, gradient } from 'swiftplot';
+
+const marks = [area({ x: day, y: used, color: '#0891b2', label: 'Used', fill: gradient(0.4, 0) })];
+```
+
+`lineChart` takes the same blend as its `fill` prop, as [the annotated line](/examples/line-annotated) does.
+
+## Other blends
+
+- `sankey({ blend: true })` runs each ribbon from its source's colour into its target's.
+- `funnel({ fill: gradient('#0891b2', '#9333ea') })` puts one blend down the whole funnel.
+- `arcs({ sweep: 0.8 })` and `radialBars({ sweep: 0.35 })` start each slice or bar at that opacity and bring it to full
+  colour at its end. They stay solid where the browser has no conic gradient, and a pie that draws more than 64 slices
+  stays solid too.
+- `treemap({ shade: 0.7 })` starts each branch at that opacity at its top, and `sunburst({ shade: 0.7 })` ends each at
+  that opacity at the rim.
+- `radar({ fill })` is the opacity of each series' filling, 0.15 when left out.
+
+## A colour scale
+
+A heatmap colours its cells through a colour scale, `sequential({ stops, domain })`. The values run through the stops,
+which are `#rgb` or `#rrggbb` colours, pale to dark blue when left out, from the smallest value to the largest unless
+`domain` fixes the ends. `heatmapChart` takes the scale as `color`, and its `legend` shows it as a strip of its colours
+between the ends of its domain; in `plot()` it is the `color` of `heatmap()`, and `legend()` shows the strip. Create the
+scale of a `heatmap()` once, outside the update, or every update repaints the grid; `heatmapChart` compares it by value.
+
+<GuideExample id="heatmap" />
+
+## Where to go next
+
+- [React and Vue](/guides/react-and-vue): the components, and `Plot` for the explicit API.
+- [The scales reference](/reference/scales): `gradient()` and `sequential()`, with their options.
+- [The plot() reference](/reference/plot): its `theme` option.
+- [Mantine](/guides/mantine) and [Chakra UI](/guides/chakra): a kit's CSS variables as `theme` and `colors`.

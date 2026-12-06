@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>swiftplot chart</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, sans-serif;
+      }
+      #error {
+        margin: 0;
+        padding: 12px;
+      }
+    </style>
+  </head>
+  <body>
+    <swift-plot id="chart"></swift-plot>
+    <p id="error" role="alert" hidden></p>
+    <script type="module">
+      import './jitless.js';
+      import 'swiftplot/element/all';
+      import { App } from '@modelcontextprotocol/ext-apps';
+
+      const chart = document.getElementById('chart');
+      const error = document.getElementById('error');
+      const fail = message => {
+        error.textContent = message;
+        error.hidden = false;
+      };
+      chart.addEventListener('swift-plot-error', e => fail(e.message));
+
+      const app = new App({ name: 'swiftplot viewer', version: '1.0.0' });
+      app.ontoolresult = result => {
+        error.hidden = true;
+        if (result.isError)
+          return fail(
+            result.content?.map(c => (c.type === 'text' ? c.text : '')).join('\n') || 'The tool failed',
+          );
+        // structuredContent came through postMessage, which cannot carry a function: the spec is data only.
+        chart.spec = result.structuredContent;
+      };
+      await app.connect();
+    </script>
+  </body>
+</html>

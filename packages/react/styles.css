@@ -1,0 +1,10 @@
+@layer swiftplot {
+  :where([data-swiftplot-fallback='fill']) {
+    height: 100%;
+    counter-reset: swiftplot-fallback;
+  }
+  :where([data-swiftplot-fallback='fixed']) {
+    height: 300px;
+    counter-reset: swiftplot-fallback;
+  }
+}

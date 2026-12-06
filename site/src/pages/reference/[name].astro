@@ -1,0 +1,169 @@
+---
+import Cards from '../../components/Cards.astro';
+import Code from '../../components/Code.astro';
+import PropsTable from '../../components/PropsTable.astro';
+import Prose from '../../components/Prose.astro';
+import Unbroken from '../../components/Unbroken.astro';
+import { frameworks, signature } from '../../codegen/index';
+import { packages } from '../../codegen/js';
+import { chartNames, referencePath, type ChartName } from '../../examples/define';
+import { examples, listed } from '../../examples/index';
+import Docs from '../../layouts/Docs.astro';
+import { errorsFor } from '../../reference/errors';
+import { featureNames, markNames } from '../../examples/tree';
+import { api, helperNames, intros, reference, scaleNames, scalesIntro, sidebar } from '../../reference/index';
+import type { Framework } from '../../scripts/preferences';
+
+export function getStaticPaths() {
+  const name = (page: string) => referencePath(page).split('/').pop();
+  return [
+    ...chartNames.map(chart => ({ params: { name: name(chart) }, props: { chart } })),
+    ...['plot', 'scales', 'toBlob', 'whenSettled', ...markNames, ...featureNames, 'define'].map(page => ({ params: { name: name(page) }, props: { page } })),
+  ];
+}
+
+type Props = { chart: ChartName; page?: undefined } | { page: string; chart?: undefined };
+
+const { chart, page } = Astro.props;
+
+const zooms = !!chart && reference[chart].some(e => e.name === 'onViewChange');
+const brushes = !!chart && reference[chart].some(e => e.name === 'onBrush');
+
+const returns: Record<Framework, string> = {
+  js: 'An object with update(props), which merges the props given into the ones the chart has, destroy(), overlay, an element over the chart for your own DOM, and chart, the underlying chart of the explicit API.',
+  react:
+    'A component that renders one div. It also takes className, style, id, onError and children, a function of the layout and the hover whose nodes are drawn over the chart; a ref gives a ChartRef, the object toBlob exports the chart from, the same one across rebuilds.',
+  vue: `A component that renders one div; class, style and id go to it. Changes are events: ${zooms ? 'v-model:view, ' : ''}v-model:hidden, v-model:pointer, ${brushes ? '@brush, ' : ''}@click, @layout, @hover and @error. The default slot, v-slot="{ layout, hover }", is drawn over the chart. A template ref, typed ChartRef, is what toBlob exports the chart from.`,
+};
+
+const errors = chart ? errorsFor(chart) : [];
+const listsY = !!chart && reference[chart].some(e => e.name === 'yAxis.reverse');
+const kept: Record<Framework, string> = {
+  js: 'An update that throws leaves the previous chart on screen.',
+  react:
+    'With onError, an update that fails leaves the previous chart on screen; without it, the error boundary renders its fallback in place of the chart.',
+  vue: 'An update that throws leaves the previous chart on screen.',
+};
+
+const shows: Record<string, readonly string[]> = {
+  toBlob: ['download-png'],
+  define: ['custom-element'],
+  a11y: ['keyboard-table'],
+  table: ['keyboard-table'],
+};
+const entries: Record<string, string> = { define: 'swiftplot/element' };
+const using = chart
+  ? [...examples.values()].filter(e => e.kind !== 'plot' && e.chart === chart)
+  : listed.filter(e => shows[page]?.includes(e.id));
+const fns = page === 'scales' ? [...scaleNames, ...helperNames].map(n => api[n]!) : page ? [api[page]!] : [];
+const title = chart ?? (page === 'scales' ? 'Scales and helpers' : page);
+const intro = chart ? intros[chart] : page === 'scales' ? scalesIntro : fns[0]!.intro;
+const sections = [
+  ...(chart
+    ? [
+        { id: 'props', label: 'Props' },
+        { id: 'returns', label: 'Returns' },
+        { id: 'errors', label: 'Errors' },
+      ]
+    : page === 'scales'
+      ? fns.map(f => ({ id: f.name, label: f.call }))
+      : [{ id: 'options', label: 'Options' }]),
+  ...(using.length ? [{ id: 'examples', label: 'Examples that use it' }] : []),
+];
+const fws = Object.keys(frameworks) as Framework[];
+const errorHeaders = ['Message contains', 'Cause', 'Fix'] as const;
+---
+
+<Docs title={`${title} · swiftplot`} description={intro.replaceAll('`', '')} sidebar={sidebar} sections={sections}>
+  {
+    chart ? (
+      <>
+        <h1>{chart}</h1>
+        <p class="intro"><Prose text={intro} /></p>
+        {
+          listsY && (
+            <p>
+              A text y, and the categories of bars lying down, read from the top down, the first at the top;
+              <code>yAxis.reverse</code> turns them over: see <a href="/guides/marks-and-plot#categories-on-y">Categories on y</a>.
+            </p>
+          )
+        }
+        {fws.map(fw => <Code label={packages[fw]} tokens={signature(fw, chart)} for={fw} />)}
+
+        <h2 id="props">Props</h2>
+        <PropsTable entries={reference[chart]} />
+        <p data-for="vue">
+          In Vue, {zooms && 'onViewChange, '}onHiddenChange, onPointerChange{brushes && ', onBrush'}, onClick, onLayout and onHover are events: {zooms &&
+            'v-model:view, '}v-model:hidden, v-model:pointer{brushes && ', @brush'}, @click, @layout and @hover.
+        </p>
+
+        <h2 id="returns">Returns</h2>
+        <p>The chart function returns update, destroy and overlay; the React and Vue components destroy the chart on unmount.</p>
+        {fws.map(fw => <p data-for={fw}>{returns[fw]}</p>)}
+
+        <h2 id="errors">Errors</h2>
+        <p>
+          Errors are thrown from the chart function and from update in JavaScript, and go to onError in React and @error in
+          Vue; without a handler they reach the nearest error boundary or Vue's error handler. They start with the chart's
+          name; an error about which field to use also lists the fields with their kinds and says which prop to pass.
+        </p>
+        {fws.map(fw => <p data-for={fw}>{kept[fw]}</p>)}
+        <table class="stack">
+          <thead><tr>{errorHeaders.map(h => <th>{h}</th>)}</tr></thead>
+          <tbody>
+            {
+              errors.map(e => (
+                <tr>
+                  <td>
+                    {e.messages.map((m, i) => (
+                      <>
+                        {i > 0 && ' / '}
+                        <Unbroken text={m} />
+                      </>
+                    ))}
+                  </td>
+                  {[e.cause, e.fix].map((md, col) => (
+                    <td data-label={errorHeaders[col + 1]}><Prose text={md} /></td>
+                  ))}
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </>
+    ) : (
+      <>
+        <h1>{title}</h1>
+        <p class="intro"><Prose text={intro} /></p>
+        {
+          page === 'scales' ? (
+            fns.map(f => (
+              <>
+                <h2 id={f.name}>{f.call}</h2>
+                <p><Prose text={f.intro} /></p>
+                <PropsTable entries={f.entries.map(e => ({ ...e, name: `${f.name}.${e.name}` }))} />
+              </>
+            ))
+          ) : (
+            <>
+              <p>
+                <code>{`import { ${page} } from '${entries[page!] ?? 'swiftplot'}';`}</code> <code>{fns[0]!.call}</code>
+              </p>
+              <h2 id="options">Options</h2>
+              <PropsTable entries={fns[0]!.entries} />
+            </>
+          )
+        }
+      </>
+    )
+  }
+
+  {
+    using.length > 0 && (
+      <>
+        <h2 id="examples">Examples that use it</h2>
+        <Cards examples={using} />
+      </>
+    )
+  }
+</Docs>

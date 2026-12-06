@@ -1,0 +1,106 @@
+---
+title: Mantine
+summary: A chart in a Mantine app, with Mantine's CSS variables as its theme and series colours set once in CSS or as props, following Mantine's colour scheme, and the props of @mantine/charts in swiftplot's terms.
+order: 8
+---
+
+import Install from '../../components/Install.astro';
+
+## Install
+
+<Install packages="swiftplot @swiftplot/react" />
+
+Mantine itself, `@mantine/core` and `@mantine/hooks` with `@mantine/core/styles.css` imported, is set up as its
+[getting started](https://mantine.dev/getting-started/) says. swiftplot needs no Recharts and no Mantine package of its own.
+
+## A chart in Mantine's colours
+
+One rule maps [Mantine's CSS variables](https://mantine.dev/styles/css-variables-list/) to swiftplot's, for every
+chart in the app:
+
+```css
+:root {
+  --swiftplot-text: var(--mantine-color-text);
+  --swiftplot-muted: var(--mantine-color-dimmed);
+  --swiftplot-grid: var(--mantine-color-default-border);
+  --swiftplot-surface: var(--mantine-color-body);
+  --swiftplot-border: var(--mantine-color-default-border);
+  --swiftplot-color-1: var(--mantine-color-blue-6);
+  --swiftplot-color-2: var(--mantine-color-teal-6);
+  --swiftplot-color-3: var(--mantine-color-grape-6);
+  --swiftplot-color-4: var(--mantine-color-orange-6);
+}
+```
+
+```tsx
+<LineChart data={rows} x="date" y={['apples', 'oranges']} height={300} />
+```
+
+The rule is on `:root` because Mantine sets its variables there: a variable named in another is resolved where the
+rule is. The chart's text takes the font family of the page around it, Mantine's included.
+[Set it once in CSS](/guides/themes-and-colours#set-it-once-in-css) has every variable.
+
+The same colours as props, a theme of Mantine's variables and series colours from its palette, win over the rule for
+that chart:
+
+```tsx
+import '@mantine/core/styles.css';
+import { MantineProvider } from '@mantine/core';
+import { LineChart } from '@swiftplot/react';
+import type { Theme } from 'swiftplot';
+
+const theme: Theme = {
+  text: 'var(--mantine-color-text)',
+  muted: 'var(--mantine-color-dimmed)',
+  grid: 'var(--mantine-color-default-border)',
+  surface: 'var(--mantine-color-body)',
+  border: 'var(--mantine-color-default-border)',
+};
+const colors = ['blue', 'teal', 'grape', 'orange'].map(name => `var(--mantine-color-${name}-6)`);
+
+const rows = [
+  { date: '2026-11-01', apples: 40, oranges: 24 },
+  { date: '2026-11-02', apples: 52, oranges: 31 },
+  { date: '2026-11-03', apples: 47, oranges: 38 },
+];
+
+export function App() {
+  return (
+    <MantineProvider defaultColorScheme="auto">
+      <LineChart data={rows} x="date" y={['apples', 'oranges']} theme={theme} colors={colors} height={300} />
+    </MantineProvider>
+  );
+}
+```
+
+- `text` is the axis text and the legend, `muted` the tick marks, `grid` the grid lines.
+- `surface` and `border` are the tooltip's box. The chart paints no background of its own, so the page's shows through.
+- Keep `theme` and `colors` outside the component, as here, or in `useMemo`: a new theme object has its variables read again.
+
+## Dark mode
+
+`MantineProvider` and `ColorSchemeScript` set `data-mantine-color-scheme` on `<html>` to `light` or `dark`, `auto`
+resolved to one of them, and Mantine's variables take their dark values under `dark`
+([colour schemes](https://mantine.dev/theming/color-schemes/)). A chart from data watches the attributes of `<html>` and
+`<body>`. When one changes, it reads its variables again and repaints, so the chart follows
+`toggleColorScheme()` with no `update` and no hook.
+
+- With the rule and no `theme`, the chart's `'auto'` follows Mantine's colour scheme and the variables give the colours.
+- The theme object above decides nothing about light or dark: the colours change because the variables do.
+- `--mantine-color-blue-6` and the other numbered shades are the same in both schemes. `--mantine-color-blue-filled`
+  is shade 6 in light and shade 8 in dark.
+- Left without `theme`, `colors` and the rule, the chart follows the same switch with swiftplot's own light and dark themes and
+  series colours, `palette` or `paletteDark`.
+
+## Coming from @mantine/charts
+
+| `@mantine/charts`                                  | swiftplot                                                         |
+| -------------------------------------------------- | ----------------------------------------------------------------- |
+| `data={data}`                                      | `data={data}`                                                     |
+| `dataKey="date"`                                   | `x="date"`                                                        |
+| `series={[{ name: 'Apples', color: 'indigo.6' }]}` | `y={['Apples']}` and `colors={['var(--mantine-color-indigo-6)']}` |
+| `h={300}`                                          | `height={300}`                                                    |
+| `curveType="linear"`                               | `curve="linear"`                                                  |
+
+[Themes and colours](/guides/themes-and-colours) has the rest of the theme, and [React and Vue](/guides/react-and-vue)
+the rest of the component.

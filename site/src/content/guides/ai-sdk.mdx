@@ -1,0 +1,172 @@
+---
+title: Vercel AI SDK
+summary: A chart as a tool result in an AI SDK chat. A tool whose input is a { chart, props } spec checked against swiftplot/schema.json, and a message part that draws it with @swiftplot/react.
+order: 12
+---
+
+import Install from '../../components/Install.astro';
+import site from '../../../package.json';
+
+In the [AI SDK](https://ai-sdk.dev), a model calls tools, and `useChat` hands each call to your page as a part of the
+message, which you can [draw as a component](https://ai-sdk.dev/docs/ai-sdk-ui/generative-user-interfaces). The recipe
+below is a tool, `showChart`, whose input is an easy chart as JSON, and the part that draws it. It is written against
+`ai` <code>{site.devDependencies.ai}</code>.
+
+## Install
+
+<Install packages="swiftplot @swiftplot/react ai @ai-sdk/react ajv" />
+
+## The tool
+
+The input is `{ chart, props }`, the shape `swiftplot/schema.json` describes: `chart` names one of the sixteen easy
+charts and `#/$defs/<chart>` holds its props. The schema the model sees leaves `props` open, which keeps every request
+small; the whole schema is about 160 KB. The AI SDK checks an input only through the `validate` function given to
+`jsonSchema`, so the recipe checks it there, against the whole schema, with [ajv](https://ajv.js.org). A spec that is
+not a chart, such as one with a prop the chart does not have, becomes a tool error that names it, and the model can
+correct the call. The schema takes a `format` of number options, such as `{ "style": "currency", "currency": "USD" }`
+on `yAxis`, so a model can ask for money on the axis; a format function stays out of JSON.
+
+The tool runs on the server, so keep it in a module of its own, `show-chart.ts`, that only the server imports:
+
+```ts
+import { Ajv2020, type ErrorObject } from 'ajv/dist/2020.js';
+import { jsonSchema, tool, type JSONSchema7 } from 'ai';
+import type { Spec } from 'swiftplot/element';
+import schema from 'swiftplot/schema.json' with { type: 'json' };
+
+const ajv = new Ajv2020().addSchema(schema, 'swiftplot');
+const envelope: JSONSchema7 = {
+  type: 'object',
+  properties: {
+    chart: {
+      enum: schema.oneOf.map(b => b.properties.chart.const),
+      description: 'The kind of chart, such as line for a line chart.',
+    },
+    props: {
+      type: 'object',
+      description:
+        'The props of that chart, as swiftplot/schema.json gives them under $defs/<chart>: data (an array of rows) and the fields to plot, such as x and y.',
+    },
+  },
+  required: ['chart', 'props'],
+  additionalProperties: false,
+};
+const isSpec = ajv.compile<Spec>(envelope);
+
+const explain = (errors: ErrorObject[] | null | undefined) =>
+  (errors ?? [])
+    .map(
+      e =>
+        `${e.instancePath || 'spec'} ${e.message}${e.params.unevaluatedProperty ? `: ${e.params.unevaluatedProperty}` : ''}`,
+    )
+    .join('; ');
+
+export const showChart = tool({
+  description: 'Draws a chart from rows of data.',
+  inputSchema: jsonSchema<Spec>(envelope, {
+    validate(value) {
+      if (!isSpec(value)) return { success: false, error: new Error(explain(isSpec.errors)) };
+      const props = ajv.getSchema(`swiftplot#/$defs/${value.chart}`)!;
+      return props(value.props)
+        ? { success: true, value }
+        : {
+            success: false,
+            error: new Error(`Not a swiftplot ${value.chart} chart: ${explain(props.errors)}`),
+          };
+    },
+  }),
+  execute: async spec => spec,
+});
+```
+
+## The part
+
+The page draws the tool's output with `ChartPart`. It imports the tool's type alone, so neither ajv nor the schema
+reaches the browser:
+
+```tsx
+import type { UIToolInvocation } from 'ai';
+import { useState, type ComponentType } from 'react';
+import {
+  AreaChart,
+  BarChart,
+  BoxPlotChart,
+  CandlestickChart,
+  ComboChart,
+  FunnelChart,
+  HeatmapChart,
+  HistogramChart,
+  LineChart,
+  PieChart,
+  RadarChart,
+  RadialBarChart,
+  SankeyChart,
+  ScatterChart,
+  SunburstChart,
+  TreemapChart,
+} from '@swiftplot/react';
+import type { showChart } from './show-chart';
+
+const charts = {
+  line: LineChart,
+  area: AreaChart,
+  bar: BarChart,
+  scatter: ScatterChart,
+  pie: PieChart,
+  funnel: FunnelChart,
+  radialBar: RadialBarChart,
+  radar: RadarChart,
+  heatmap: HeatmapChart,
+  histogram: HistogramChart,
+  boxPlot: BoxPlotChart,
+  candlestick: CandlestickChart,
+  combo: ComboChart,
+  sankey: SankeyChart,
+  treemap: TreemapChart,
+  sunburst: SunburstChart,
+} as Record<string, ComponentType<Record<string, unknown>>>;
+
+export function ChartPart({ part }: { part: UIToolInvocation<typeof showChart> }) {
+  const [error, setError] = useState<string>();
+  if (part.state !== 'output-available') return null;
+  if (error) return <p role="alert">{error}</p>;
+  const Chart = charts[part.output.chart]!;
+  return <Chart {...part.output.props} onError={(e: unknown) => setError(String(e))} />;
+}
+```
+
+## Use it
+
+On the server, pass the tool to `streamText` with the others, as `tools: { showChart }`. On the page, give the
+message type the tool's types, so that a part of type `tool-showChart` carries the spec, and draw those parts with
+`ChartPart`:
+
+```tsx
+import type { InferUITools, UIDataTypes, UIMessage } from 'ai';
+import { ChartPart } from './chart-part';
+import type { showChart } from './show-chart';
+
+export type ChatMessage = UIMessage<unknown, UIDataTypes, InferUITools<{ showChart: typeof showChart }>>;
+
+export function Messages({ messages }: { messages: ChatMessage[] }) {
+  return messages.map(message => (
+    <div key={message.id}>
+      {message.parts.map((part, i) =>
+        part.type === 'text' ? (
+          <p key={i}>{part.text}</p>
+        ) : part.type === 'tool-showChart' ? (
+          <ChartPart key={part.toolCallId} part={part} />
+        ) : null,
+      )}
+    </div>
+  ));
+}
+```
+
+`useChat` from `@ai-sdk/react` takes the message type, as `const { messages } = useChat<ChatMessage>()`, and its
+messages go to `<Messages messages={messages} />`.
+
+The tool hands the spec back as its output, so the part draws once the call has run. A chart takes the width of the
+element it is in and a height of 300 pixels unless the spec gives one. A spec can pass the schema and still not draw,
+such as one whose `y` names a field the rows do not have; the part then shows the error in the chart's place, through
+the chart's `onError`, and the rest of the conversation stays.

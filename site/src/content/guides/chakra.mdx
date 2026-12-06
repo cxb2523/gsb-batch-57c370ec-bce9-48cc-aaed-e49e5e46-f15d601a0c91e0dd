@@ -1,0 +1,106 @@
+---
+title: Chakra UI
+summary: A chart in a Chakra UI app, with Chakra's semantic tokens as its theme and series colours set once in CSS or as props, following Chakra's colour mode, and @chakra-ui/charts in swiftplot's terms.
+order: 9
+---
+
+import Install from '../../components/Install.astro';
+
+## Install
+
+<Install packages="swiftplot @swiftplot/react" />
+
+Chakra itself, `@chakra-ui/react` and `@emotion/react` with the `Provider` snippet from `npx @chakra-ui/cli snippet add`,
+is set up as its [installation](https://chakra-ui.com/docs/get-started/installation) says. swiftplot needs no Recharts
+and no Chakra package of its own.
+
+## A chart in Chakra's colours
+
+Each token is a CSS variable: `--chakra-colors-` and the token's path with dashes for dots, so `fg.muted` is
+`--chakra-colors-fg-muted`. It is the variable that `chart.color('fg.muted')` returns in `@chakra-ui/charts`. One
+rule maps the [semantic tokens](https://chakra-ui.com/docs/theming/colors) to swiftplot's variables, for every chart in
+the app:
+
+```css
+:root {
+  --swiftplot-text: var(--chakra-colors-fg);
+  --swiftplot-muted: var(--chakra-colors-fg-muted);
+  --swiftplot-grid: var(--chakra-colors-border-muted);
+  --swiftplot-surface: var(--chakra-colors-bg-panel);
+  --swiftplot-border: var(--chakra-colors-border);
+  --swiftplot-color-1: var(--chakra-colors-teal-solid);
+  --swiftplot-color-2: var(--chakra-colors-blue-solid);
+  --swiftplot-color-3: var(--chakra-colors-purple-solid);
+  --swiftplot-color-4: var(--chakra-colors-orange-solid);
+}
+```
+
+```tsx
+<LineChart data={rows} x="month" y={['windows', 'mac']} height={300} />
+```
+
+The rule is on `:root`, the element that holds Chakra's tokens and takes the `dark` class: a variable named in another
+is resolved where the rule is. The chart's text takes the font family of the page around it, Chakra's included.
+[Set it once in CSS](/guides/themes-and-colours#set-it-once-in-css) has every variable.
+
+The same colours as props, a theme of the semantic tokens and series colours from the palettes' `solid` tokens, win
+over the rule for that chart:
+
+```tsx
+import { Provider } from '@/components/ui/provider';
+import { LineChart } from '@swiftplot/react';
+import type { Theme } from 'swiftplot';
+
+const theme: Theme = {
+  text: 'var(--chakra-colors-fg)',
+  muted: 'var(--chakra-colors-fg-muted)',
+  grid: 'var(--chakra-colors-border-muted)',
+  surface: 'var(--chakra-colors-bg-panel)',
+  border: 'var(--chakra-colors-border)',
+};
+const colors = ['teal', 'blue', 'purple', 'orange'].map(name => `var(--chakra-colors-${name}-solid)`);
+
+const rows = [
+  { month: 'January', windows: 186, mac: 80 },
+  { month: 'February', windows: 165, mac: 95 },
+  { month: 'March', windows: 190, mac: 87 },
+];
+
+export function App() {
+  return (
+    <Provider>
+      <LineChart data={rows} x="month" y={['windows', 'mac']} theme={theme} colors={colors} height={300} />
+    </Provider>
+  );
+}
+```
+
+- `text` is the axis text and the legend, `muted` the tick marks, `grid` the grid lines.
+- `surface` and `border` are the tooltip's box. The chart paints no background of its own, so the page's shows through.
+- Keep `theme` and `colors` outside the component, as here, or in `useMemo`: a new theme object has its variables read again.
+- With `cssVarsPrefix` set in your system's config, the variables start with that prefix instead of `chakra`.
+
+## Dark mode
+
+The `Provider` snippet's `ColorModeProvider` is next-themes with `attribute="class"`, which puts the class `dark` or
+`light` on `<html>`, and the semantic tokens take their dark values under `.dark`
+([dark mode](https://chakra-ui.com/docs/styling/dark-mode)). A chart from data watches the attributes of `<html>` and
+`<body>`. When one changes, it reads its variables again and repaints, so the chart follows `toggleColorMode()` with no
+`update`.
+
+- With the rule and no `theme`, the chart's `'auto'` follows Chakra's colour mode and the variables give the colours.
+- The theme object above decides nothing about light or dark: the colours change because the variables do.
+- Left without `theme`, `colors` and the rule, the chart follows the same switch with swiftplot's own light and dark themes and
+  series colours, `palette` or `paletteDark`.
+
+## Coming from @chakra-ui/charts
+
+| `@chakra-ui/charts`                                                          | swiftplot                                                            |
+| ---------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `useChart({ data })` and `data={chart.data}`                                 | `data={data}`                                                        |
+| `<XAxis dataKey={chart.key('month')} />`                                     | `x="month"`                                                          |
+| `series: [{ name: 'windows', color: 'teal.solid' }]` and a `<Line>` for each | `y={['windows']}` and `colors={['var(--chakra-colors-teal-solid)']}` |
+| `chart.color('border.muted')`                                                | `'var(--chakra-colors-border-muted)'`                                |
+
+[Themes and colours](/guides/themes-and-colours) has the rest of the theme, and [React and Vue](/guides/react-and-vue)
+the rest of the component.

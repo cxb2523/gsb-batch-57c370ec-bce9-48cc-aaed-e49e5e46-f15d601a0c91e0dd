@@ -1,0 +1,26 @@
+import { fileURLToPath } from 'node:url';
+
+import { playwright } from '@vitest/browser-playwright';
+import { defineConfig } from 'vitest/config';
+
+const core = (path: string) => fileURLToPath(new URL(`../core/src/${path}`, import.meta.url));
+
+export default defineConfig({
+  resolve: {
+    alias: [
+      { find: /^swiftplot$/, replacement: core('index.ts') },
+      { find: /^swiftplot\/charts$/, replacement: core('charts/index.ts') },
+    ],
+  },
+  optimizeDeps: { include: ['vue', 'vue/server-renderer', 'vue/dist/vue.esm-browser.prod.js'] },
+  test: {
+    include: ['test/**/*.test.{ts,tsx}'],
+    exclude: ['test/dom/**'],
+    browser: {
+      enabled: true,
+      headless: true,
+      provider: playwright({ contextOptions: { timezoneId: 'America/New_York' } }),
+      instances: [{ browser: 'chromium' }],
+    },
+  },
+});

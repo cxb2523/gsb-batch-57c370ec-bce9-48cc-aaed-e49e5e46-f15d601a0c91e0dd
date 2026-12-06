@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>swiftplot under a strict Content-Security-Policy</title>
+    <script type="module" nonce="script-nonce" src="entry.js"></script>
+    <style nonce="style-nonce">
+      .frame {
+        height: 240px;
+        margin: 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="core" class="frame"></div>
+    <div id="react" class="frame"></div>
+    <div id="vue" class="frame"></div>
+  </body>
+</html>

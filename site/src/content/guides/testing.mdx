@@ -1,0 +1,103 @@
+---
+title: Testing
+summary: Charts in jsdom and happy-dom, what to assert on there, the explicit options of a chart in Node, and when a real browser is needed.
+order: 14
+---
+
+## Charts in jsdom and happy-dom
+
+A chart mounts in jsdom and happy-dom with no canvas backend: it lays out, writes its axis text, legend, labels,
+accessible label, live region and table, and calls `onLayout`, and draws nothing. Neither has a layout, so give the
+chart a numeric `width` and `height`; a React or Vue component takes them as props.
+
+That setup, with no canvas package installed, is the supported one. With the `canvas` package jsdom hands out a 2D
+context, but its window still has no `CanvasRenderingContext2D`, and the chart draws nothing there either.
+
+```ts
+// vitest, with environment: 'jsdom' or 'happy-dom'
+import { expect, test } from 'vitest';
+import { lineChart } from 'swiftplot/charts';
+
+const rows = [
+  { date: '2026-11-01', api: 120, web: 80 },
+  { date: '2026-11-02', api: 132, web: 95 },
+];
+
+test('the chart names both series', () => {
+  const el = document.body.appendChild(document.createElement('div'));
+  const chart = lineChart(el, { data: rows, width: 400, height: 200 });
+  const legend = [...el.querySelectorAll('[aria-pressed]')].map(e => e.textContent);
+  expect(legend).toEqual(['api', 'web']);
+  chart.destroy();
+});
+```
+
+## What to assert on
+
+- **The legend**: an entry per series, each a button with `aria-pressed`, `false` while the series is hidden.
+- **The axis text**: tick labels and axis titles are text in the chart's element, in the `locale` given. An axis has a
+  title only where `label` gives one.
+- **The label**: the one element with an `aria-label` outside `aria-hidden` carries the `description`.
+- **The live region**: the plot is the element with `role="group"`. A key on it puts the point's text in the
+  `[aria-live]` element, a line per child, the same text the tooltip shows and a screen reader reads:
+
+```ts
+const group = el.querySelector('[role=group]')!;
+group.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+const said = [...el.querySelector('[aria-live]')!.children].map(e => e.textContent);
+expect(said).toEqual(['2026-11-01', 'api: 120', 'web: 80']);
+```
+
+- **The table**: with `table: true`, click the button with `aria-expanded` and read the rows of `tbody`:
+
+```ts
+el.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click();
+const cells = [...el.querySelectorAll('tbody tr')].map(r => [...r.children].map(c => c.textContent));
+expect(cells).toEqual([
+  ['2026-11-01', '120', '80'],
+  ['2026-11-02', '132', '95'],
+]);
+```
+
+The live region and the table are written from the rows the tooltip shows, so a test of either checks what a reader
+gets. On a scatter or a bar chart with `errorBars`, a value is written with the ends of its bar, `7 (5 – 8)`, in the
+tooltip, the live region and the table's cell alike. [Accessibility](/guides/accessibility) has the keys.
+
+## The options in Node
+
+Each chart from data has `.spec(props)`, which returns the explicit options it would draw from, with no DOM at all.
+It is the place to check the fields a chart guessed, the axes it chose and the colours it gave out:
+
+```ts
+import { lineChart } from 'swiftplot/charts';
+
+const spec = lineChart.spec({ data: rows });
+expect(spec.marks.map(m => m.label)).toEqual(['api', 'web']);
+```
+
+## Geometry and the pointer
+
+`onLayout` reports the size given, the margins and the axes' domains and ticks, and converts between values and
+pixels, also without a layout. `onHover` reports the point the keys moved to as it reports the pointer: its pixel,
+and the shape there with its row on a chart drawn a shape per row (a line answers only with `hit`, else its `hit` is `null`; an error bar or a tick gives the row it stands for).
+
+## Pixels need a real browser
+
+Colours, shapes, WebGL and an exported PNG need a canvas, so test them in a real browser: Vitest's browser mode or
+Playwright, as swiftplot's own tests do. [`toBlob`](/reference/to-blob) rejects in jsdom with
+`toBlob: this window has no 2D canvas to draw on`. Before reading pixels or taking a screenshot, `await
+whenSettled(chart)` from `swiftplot`, which resolves once the entrance or the move under way has ended, or give the
+chart `animate: false`:
+
+```ts
+import { whenSettled } from 'swiftplot';
+
+const chart = lineChart(el, { data: rows });
+await whenSettled(chart);
+const pixels = el.querySelector('canvas')!.getContext('2d')!.getImageData(0, 0, 1, 1).data;
+```
+
+## Where to go next
+
+- [Accessibility](/guides/accessibility): the keys, the live region and the table.
+- [React and Vue](/guides/react-and-vue): the components, which take `width` and `height` as props.

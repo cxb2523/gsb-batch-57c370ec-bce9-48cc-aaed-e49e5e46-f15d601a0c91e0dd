@@ -1,0 +1,65 @@
+{
+  "name": "@swiftplot/react",
+  "version": "0.11.0",
+  "description": "React components for swiftplot charts",
+  "keywords": [
+    "chart",
+    "charts",
+    "plot",
+    "canvas",
+    "webgl",
+    "visualization",
+    "dataviz",
+    "timeseries",
+    "typescript",
+    "react",
+    "json-render"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GusevP/swiftplot.git",
+    "directory": "packages/react"
+  },
+  "homepage": "https://swiftplot.dev",
+  "type": "module",
+  "sideEffects": [
+    "*.css"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./styles.css": "./styles.css"
+  },
+  "files": [
+    "dist",
+    "styles.css"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run && vitest run -c vitest.dom.config.ts && NODE_ENV=production vitest run -c vitest.production.config.ts --reporter=verbose",
+    "test:import": "node test/import.mjs"
+  },
+  "peerDependencies": {
+    "react": "^18.3 || ^19",
+    "react-dom": "^18.3 || ^19",
+    "swiftplot": "workspace:^"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.2",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitest/browser-playwright": "^5.1.1",
+    "happy-dom": "^21.0.4",
+    "jsdom": "^31.0.1",
+    "playwright": "^1.65.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "swiftplot": "workspace:*",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

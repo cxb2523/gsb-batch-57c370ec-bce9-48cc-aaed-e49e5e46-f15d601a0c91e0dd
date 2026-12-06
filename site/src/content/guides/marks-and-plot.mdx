@@ -1,0 +1,419 @@
+---
+title: Marks and plot()
+summary: Build a chart from marks with plot(), giving each mark its columns, setting the axes and mixing marks on one chart.
+order: 2
+---
+
+import GuideExample from '../../components/GuideExample.astro';
+
+## Easy charts and plot()
+
+The charts in `swiftplot/charts` take rows and work out the rest. `plot()`, from `swiftplot` itself, draws only the
+marks you give it, on the axes you set, with the features you add. Use it to mix marks in a way
+no easy chart does, for a mark of your own, or to pass large typed arrays straight in.
+
+```js
+import { line, plot, time, tooltip } from 'swiftplot';
+
+const chart = plot(el, {
+  x: time({ label: 'Day' }),
+  y: { domain: 'nice', label: 'Requests' },
+  marks: [line({ x: day, y: requests, color: '#2563eb', label: 'API' })],
+  use: [tooltip({ mode: 'nearest', text: (label, x, y) => `${label}: ${y} requests` })],
+});
+```
+
+`marks` is the only option `plot()` needs. Each mark is a function you import, and only the ones you import are
+bundled. `use` takes the features, such as a legend or a tooltip; [Interaction](/guides/interaction) covers them. In
+React and Vue, `Plot` takes the same options as props, except that in Vue the `on…Change` callbacks are `update:`
+events. The code beside each chart on this page is written for the framework you pick.
+
+Two functions of `swiftplot/charts` lead from one to the other. `lineChart.spec({ data: rows, x: 'date', y: ['api', 'web'] })`,
+and the same on every easy chart, returns the `plot()` options the chart would use, as a start to build on. It needs
+no element and runs in Node; with the `'auto'` theme it gives no theme and the light palette. `mount(el, options)`
+takes the `plot()` options and returns `{ update(options), destroy(), overlay, chart }`, as an easy chart does: an
+update sends the core only the options that changed, comparing marks by key, type and options and `theme` by identity,
+and leaves `view`, `hidden`, `selected`, `pointer` and `focused` alone unless given. `use` is read once, so a
+feature that must change later is a prop: `a11y` and `table` take the tooltip's options, as `a11y(tip)` and
+`table(tip)` do, and a new tip of the same mode keeps the chart. `theme` also takes `'auto'`, the default,
+`'light'` and `'dark'`, as on an easy chart. `equal(a, b)`, which `mount` compares with, takes plain objects and arrays by value, cycles
+included, and anything else, such as typed arrays, functions and `Date`s, by identity; `plain(v)` tells whether `v` is
+a plain object or array.
+
+## Props as JSON
+
+`swiftplot/schema.json` is a JSON Schema, draft 2020-12, of the easy charts' props: for a model asked to answer with
+a chart, or a validator checking one before it is drawn. The whole schema takes `{ "chart": "line", "props": { … } }`,
+`chart` being the easy chart's name without `Chart`; `#/$defs/line`, and the same for each kind, is the props of
+that chart alone. It holds what JSON can say: data as rows, columns, numbers or pairs, or a tree for `treemap` and
+`sunburst`, fields by name, and the settings of the axes, zoom, the legend, rules and zones. It leaves out what JSON
+cannot say, accessors, `format` and `text` as functions and every callback, `Date`s and typed arrays, and with them `view`, `selected`,
+`pointer`, `dataVersion` and a heatmap's `color`. A prop it does not list is an error.
+
+```js
+import Ajv2020 from 'ajv/dist/2020.js';
+import * as charts from 'swiftplot/charts';
+import schema from 'swiftplot/schema.json' with { type: 'json' };
+
+const valid = new Ajv2020().compile(schema);
+if (valid(answer)) charts[`${answer.chart}Chart`](el, answer.props);
+```
+
+## Another window
+
+A chart works in the window its element is in: a popup, Document Picture-in-Picture or an iframe, with the library
+loaded in the page that opened it. It reads that window once, when it is made. To move a live chart to another window,
+destroy it, move the element and make the chart again.
+
+## Columns
+
+A mark takes columns, not rows: `x`, `y` and the like are typed arrays or plain number arrays, one set per mark.
+`Float64Array.from(rows, r => r.value)` makes a column from rows, and `Map.groupBy(rows, r => r.series)` splits rows
+into series, one mark each.
+
+A line or an area needs `x` finite and ascending. A `y` that is `NaN` or infinite leaves a gap: nothing is joined
+across it, and a lone point between two gaps draws nothing. `join: true` draws straight across it instead.
+`curve: 'smooth'` curves through the points without overshooting them.
+
+## Mix marks
+
+Several marks can share one chart and its axes. Here bars and a line sit on a band axis of months. The bars
+are given `yAxis: 'y2'`, so they are drawn against the second axis on the right. Each axis takes its extent from its
+own marks, and grid lines come from `y` only. Bars or areas stacked under one id on the two axes are two stacks,
+and dodged bars share their slots whichever axis they are on. Turn the second axis off to see both marks on one scale.
+`y2: { ..., align: 'zero' }` puts zero at the same height on both axes: y2 is widened to take it in, and y too
+when y2 cannot reach; with x zoomed, an axis fitted to the window widens and the other stays as shown. A number given in either `domain` is never moved, nothing changes while either axis has a
+window of its own, and a log, time or band axis throws. An easy chart takes it as `y2Axis: { align: 'zero' }`, as
+in [Two y axes](/examples/two-y-axes).
+
+<GuideExample id="guide-two-axes" />
+
+## Reference lines and zones
+
+`rule()` draws a line across the plot at an x or a y, and `zone()` a band between two values. A rule is always drawn
+over the data and a zone under it, wherever they are in `marks`. Neither widens a domain or counts as a series. The line's `fill` takes a `gradient()`; switch it off to see the plain line.
+
+<GuideExample id="guide-annotated" />
+
+## Running totals
+
+`cumulative: true` on `lineChart`, `areaChart`, `barChart` and `comboChart` draws each series as its running total,
+added up in the order the chart draws: by x on a line, an area or a combo on dates or numbers, and in the order of the
+categories on a band. A missing value adds zero, so the line goes on flat. With `stack` each total is stacked on the
+ones below; `errorBars` do not go with it. The tooltip snaps to the nearest row and gives the total, then the row's own
+value, as `1,240 (+35)`. The total is added up once when the data changes, not again for a zoom, a pan or a resize.
+`histogramChart` takes `cumulative: true` for the count of every value up to each bin's upper edge, or `'share'` for
+that count over all the values counted, from 0 to 1. See [Running total](/examples/running-total) and the Cumulative
+switch of [Histogram](/examples/histogram).
+
+## Labels on bars
+
+`text: true` on `barChart` writes each bar's value over it, in its axis's `format`, else in the `locale`. A stack gets
+one label, the net sum of its shown series. A function makes the text from the value and the row's index in `data`,
+`(value, source) => string`, `source` being `undefined` for a stack or a cumulative bar with no row, and an empty
+string writes none; `Intl.NumberFormatOptions` write the value in the `locale`, else in en-US. Where two labels would
+overlap, the one of the smaller value is left out. A label written inside a bar is white on a dark colour and the light
+theme's text, `#444`, on a light one, judged on the bar's own colour as painted; so are the labels inside a slice, a
+funnel stage, a treemap cell and a sunburst ring. In [Values written on bars](/examples/bar-labels) the labels carry the numbers, so the y axis and
+the grid are hidden; its Stack switch shows one total a quarter:
+
+```js
+barChart(el, {
+  data: rows,
+  y: ['online', 'retail', 'wholesale'],
+  text: true,
+  yAxis: false,
+  grid: false,
+  xAxis: { rotate: -45 },
+});
+```
+
+## Bars lying down
+
+`horizontal: true` on `barChart` lays the bars down: the categories of `x` run down the left, the first at the top,
+and the values of `y` along the bottom; `yAxis: { reverse: true }` puts the first at the bottom, and the dodged series
+inside each category turn over with it, the legend listing them as they then stand from the top ([Categories on y](#categories-on-y)). `xAxis` then styles the values and `yAxis` the categories. Dodged and
+stacked series lie down as they stand; with `text`, a value is written inside its bar where it fits and beside it where
+not, and a stack's total beside it, either one inside where beside would leave the plot. Rules and zones take a number as `x`, and zoom and brush act on y, where category
+`i` sits at `i` counting from the top, or from the bottom under `reverse`. It does not go with `y2`. In `plot()` the same is `band({ label, categories,
+reverse: true })` as `y`, `bar({ y1, y2, x })` with its bounds from `bands(n)`, and `horizontal: true` on `bar()` for
+stacked or dodged series, with `valueAxis: 'x'` so the grid lines stand at the value ticks and the chart's description
+names the values by the categories. See
+[Bars lying down](/examples/bar-horizontal):
+
+```js
+barChart(el, { data: rows, horizontal: true, text: true });
+```
+
+## Categories on y
+
+A text y is a list, and a list reads from the top. On the charts from data:
+
+- Bars lying down list their categories from the top, whatever `x` holds: text, dates or numbers.
+- A `scatterChart` with a `y` of text and a `heatmapChart` whose `y` is text put the first category at the top, in the
+  order the categories first appear, as the rows of a table beside the chart.
+- A heatmap's `y` of numbers or dates is laid ascending and grows upward, as a scatter's number `y` does.
+
+`yAxis: { reverse: true }` turns a text y over, the first category lowest, for an ordered scale such as Low, Medium,
+High that reads upward. Lying bars and a scatter's or a heatmap's text `y` take it; a `y` of numbers or dates, and
+upright bars, throw. It moves the rows on the screen and what stands on them, and the up and down arrows of lying
+bars move the way they point; the table's order and the order the keys step a scatter's or a heatmap's marks stay.
+`layout.y.domain` of a top-down band runs from the last slot to the first, `[2.5, -0.5]` for three categories, and
+`onViewChange` reports a y window in that order; `view.y` is taken in either. In `plot()` a `band()` runs upward
+unless given `reverse: true`. [A forest plot](/examples/forest-plot) lists its studies from the top, and the Reversed
+switch of [Heatmap](/examples/heatmap) turns its days over.
+
+## Stacks side by side
+
+`group` with `stack: true` on `barChart` stands a stack per group side by side in each category: an object from series
+id to group name, or, with `series`, the name of the field that gives each series its group. A series in no group
+stacks alone. `comboChart` takes the object for its bars. `group` does not go with `errorBars`, `color` or `y2`, and a
+series whose rows name two groups throws. In `plot()` the same is `bar()` with both `stack` and `dodge`: the bars of one
+`stack` id pile up, and each stack takes one place in its `dodge` beside the dodge's other stacks and bars. See
+[Stacked bars in groups](/examples/bar-grouped-stacked):
+
+```js
+barChart(el, {
+  data: rows,
+  x: 'quarter',
+  y: ['northPhones', 'northLaptops', 'southPhones', 'southLaptops'],
+  stack: true,
+  group: { northPhones: 'North', northLaptops: 'North', southPhones: 'South', southLaptops: 'South' },
+});
+```
+
+## Dashes, glyphs and a colour per bar
+
+`dash` on `lineChart`, and on the lines of `comboChart`, dashes every line: lengths of dash and gap in CSS pixels,
+with round caps, so `[0, 6]` is dots. `dashes` gives each line its own, as `colors` takes colours: a list in order,
+or an object by series id, a line left out taking `dash`. `dashFrom` draws every line solid where x is below a value
+and dashed where it is above, in its dash or else `[6, 6]`; it takes an x as a rule does, a date, a number or a
+category. A dashed line's legend swatch is dashed. `plot()` takes the same as `line({ dash, dashFrom })`.
+[Dashed forecasts](/examples/line-dashed) dashes three series from today on, each its own way:
+
+```js
+lineChart(el, {
+  data: days,
+  x: 'date',
+  dashes: { web: [8, 4], jobs: [0, 6] },
+  dashFrom: new Date(Date.UTC(2026, 10, 20)),
+});
+```
+
+`shape` on `scatterChart` draws every dot as a `'circle'`, `'square'`, `'triangle'` or `'star'`, its corners on
+the circle of radius `r`, and `shapes` gives a glyph per series the same two ways as `dashes`. The legend shows the
+glyph. `plot()` takes it as `dots({ shape })`. In [A glyph per cohort, a colour per arm](/examples/scatter-shapes) the
+glyph tells the cohort and the colour the arm, both given by series id:
+
+```js
+scatterChart(el, {
+  data: rows,
+  x: 'baseline',
+  y: 'change',
+  series: 'group',
+  shapes: { 'A control': 'circle', 'A treated': 'circle', 'B control': 'triangle', 'B treated': 'triangle' },
+  colors: { 'A control': '#0891b2', 'A treated': '#2563eb', 'B control': '#0891b2', 'B treated': '#2563eb' },
+});
+```
+
+`shape: 'tick'` draws an upright tick at each point instead, `r` CSS pixels up and down, and `tickWidth` gives its
+width, 1 px when left out. A given width reaches half itself past the plot's edge, where a tick without one is cut in
+half. A tick answers the pointer within 20 px of its centre line, whatever its width. `plot()` takes it as
+`ticks({ width })`. Wide tick in [A forest plot](/examples/forest-plot) sets `tickWidth: 4`.
+
+`color` on `barChart` gives each bar a colour of its own in place of its series': the name of a field of CSS colours,
+or `(row, index) => string`. It takes one `y`, and no `y2`, `series` or `stack`; a row without one keeps the
+series' colour, and nothing is added to the legend. `plot()` takes it as `bar({ colors })`, a colour per row.
+[A colour per bar](/examples/bar-colours) colours each site by the arm it ran, from a field of colours:
+
+```js
+barChart(el, { data: rows, x: 'site', y: 'response', color: 'colour' });
+```
+
+## Strokes
+
+`stroke`, a CSS colour, and `strokeWidth`, 1 px unless given, outline each slice of `arcs()` and `pieChart`. A slice
+coloured `'none'` is then an outline alone, in the legend too, as Outline does in
+[Pie and donut](/examples/pie-donut). On `area()` they draw the top edge and a band's lower edge, never the sides or a
+flat baseline, as Edges does in [A line with its range band](/examples/line-band). `ticks({ width })` draws ticks that
+many pixels wide, 1 by default.
+
+```js
+pieChart(el, { data: rows, stroke: '#94a3b8', colors: { Other: 'none' } });
+plot(el, { marks: [area({ x: date, y1: low, y2: high, color, alpha: 0.2, stroke: color })] });
+```
+
+## Axes
+
+`x`, `y` and `y2` are linear unless you say otherwise:
+
+- `{ domain: 'nice' | 'data' | [lo, hi], label }` is a linear axis. `'nice'` widens the marks' extent to whole
+  steps; `'data'` keeps it exact. `[0, 'nice']` or `['data', 100]` fixes one end and fits the other, which never
+  crosses it. A log, time or band axis throws on that form. An easy chart takes it as `yAxis.domain`, as From zero
+  does in [Brush to zoom](/examples/line-brush).
+- `time({ label })` takes millisecond timestamps and puts ticks on calendar boundaries, in UTC unless `utc: false`,
+  or in the IANA zone `timeZone` names, such as `'Europe/Paris'`; `utc` and `timeZone` together throw.
+- `log({ label })` is a log axis. Marks take their columns through it, as `y.col(counts)`, which makes a value at or
+  below zero a gap.
+- `band({ label, categories })` puts category `i` at `x = i`, owning `i - 0.5` to `i + 0.5`. `bands(n)` gives the bar
+  bounds for it.
+- `bare()` places the marks and draws no ticks, grid or label, for a chart inside a card. A fixed `domain` whose ends
+  are equal, or with an end that is not finite, such as `Math.max()` over no values, runs one unit up from its finite
+  end, or from 0 when neither is: `[0, 0]` and `[0, Math.max()]` give `[0, 1]`, so all zeros sit at the bottom, and
+  `[5, 5]` gives `[5, 6]`. An end that adding one does not change, such as `1e300`, is widened by half its size instead.
+
+On a linear axis `step` puts ticks on multiples of a value and `format` writes their labels. `time()` takes `every`,
+`unit` and `format` instead, `log()` takes `format`, and `band()` and `bare()` take neither. The
+[scales reference](/reference/scales) lists every option.
+
+An easy chart's `format` also takes `Intl.NumberFormatOptions`, written in the `locale`, else in en-US, for the ticks,
+the tooltip, the live region and the table; a log axis and a histogram's bin edges take them too, and an axis of dates
+or categories throws on them. They are JSON, so a spec can carry a currency:
+
+```js
+barChart(el, {
+  data: rows,
+  locale: 'de-DE',
+  yAxis: { label: 'Revenue', format: { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 } },
+});
+```
+
+`locale` writes dates too: a time axis's ticks by the fields of their step, the tooltip's titles and a bar chart's date
+categories, in that locale, on `plot()` as on an easy chart. A `format` you pass still wins, and with no `locale` dates
+are written as before. [Numbers and dates in a locale](/examples/bar-locale) writes its months, its ticks and the values
+on its bars, given as `text: { maximumFractionDigits: 0 }`, in the locale picked.
+
+An easy chart's `xAxis.timeZone` takes the same IANA name: a date string with no offset is read as a time in that zone,
+and the ticks, the tooltip's title, the live region and the table are written in it, a bar chart's date categories too.
+The tooltip's title is a date with no time of day when the rows are daily, as rows sent as timestamps at some hour are:
+no two different times fall on one date in the zone, and they are either at one time of day there or a whole number of days apart;
+a single row counts too. Across a change of the clocks, 09:00 on each day is still daily, while 04:30Z on November 1
+and 2, 2026 both fall on November 1 in New York and keep their times. `xAxis.unit` decides it where given, `'day'`
+or coarser writing dates and `'hour'` or finer the time. [Dates in a chosen time zone](/examples/time-zone) switches both.
+
+An axis has a title only where you give one: `label` on `plot()`'s axes; on an easy chart `xAxis.label`,
+`yAxis.label` and `y2Axis.label`, or a single y series given as `{ field, label }`. Left out, the axis has no title
+and its plot grows into that room, while the description, the tooltip and the table still name it by its field.
+`label: false` hides a title and keeps that name; on `plot()`, `title: false` on an axis does the same.
+
+`grid` takes `'x'` for the vertical lines at the x ticks, `'y'` for the horizontal ones at the y ticks, or `'both'`;
+`true`, the default, draws the lines of the value axis, y or on bars lying down x, and another string throws. The Grid
+switch of [A glyph per cohort, a colour per arm](/examples/scatter-shapes) shows each.
+
+`rotate` on `x`, on any scale, turns the tick text of the bottom axis by -90 to 90 degrees, each label ending at its
+tick; another value throws. The labels are turned before they are thinned, so names too wide to stand side by side can all
+show where the turned names fit the plot's width; where they do not, some are still dropped. The margins that `margin`
+does not set grow to fit them. A side axis does not turn. An easy chart takes it as `xAxis: { rotate }`.
+
+An easy chart hides an axis with `xAxis: false` or `yAxis: false`: no ticks, tick text or title, and the same domain
+as when it is shown; the plot grows into the room its tick text and title took, short of one line's height at the
+bottom for x, unless `margin` sets that side. Hiding the axis the grid
+lines belong to, y or on bars lying down x, takes them with it; `grid: false` leaves out only the grid lines and keeps
+the ticks and their text.
+[Long names on a turned axis](/examples/bar-rotated) turns ten department names:
+
+```js
+barChart(el, { data: rows, xAxis: { rotate: -45 } });
+```
+
+Here a line is drawn on a log axis; switch the scale to see the same column on a linear one.
+
+<GuideExample id="guide-log" />
+
+And here `ticks()` are drawn on a band y axis: `at` is each row's place in `categories`.
+
+<GuideExample id="guide-ticks" />
+
+## Charts without axes
+
+`frame: 'polar'` is for marks drawn round a centre: `arcs()` for pies and donuts, `radar()`, `radialBars()` and
+`sunburst()`. `frame: 'blank'` is for `treemap()`, `funnel()` and `sankey()`. Neither frame draws axes. Each of these
+marks also has an easy chart, such as [`pieChart`](/reference/pie-chart); this is a donut through `plot()`:
+
+```js
+plot(el, {
+  frame: 'polar',
+  marks: [
+    arcs({
+      values: [5, 3, 2],
+      labels: ['A', 'B', 'C'],
+      colors: palette,
+      inner: 0.6,
+      center: t => ({ value: String(t), caption: 'in all' }),
+    }),
+  ],
+});
+```
+
+`center` writes text in the middle: a string, `{ value, caption }` for the value in a larger font over a caption, or
+a function of the total of the values drawn that returns either. The caption is in the theme's `muted` colour. `color`
+in the object colours the value, in the theme's `text` when left out, and `font` is a CSS font family for the value,
+which the value is measured in too: `{ value, caption, color: '#0891b2', font: 'Georgia, serif' }`. A slice's share it would cover is dropped. One line is
+drawn wherever it fits the chart; the two lines are left out together when the hole is under 42 pixels across at
+the default 12px text, a limit that grows with the font size, or either
+line is wider than the chart. `pieChart` takes the same `center`, as in [A total in the middle of a donut](/examples/pie-center).
+
+A share with no room on its slice is written outside it, at the end of a leader line, and the circle gives up the room
+the labels outside take; a pie whose shares all fit is drawn as before. `text: 'outside'` on `pieChart`, and
+`outside: true` on `arcs()`, write each slice's name outside too, its share staying on the slice where it fits, so the
+legend can go; a name wider than a third of the plot is left out. See
+[Pie labels outside the slices](/examples/pie-outside-labels).
+
+`sankeyChart`'s `text` takes `'value'` for each node's total, `'share'` for its total over the first column's, the nodes
+no link reaches, as a percent, or a function of `{ name, value, share }`, such as one that writes `96 · 100%`. `order` puts
+the nodes it names at the top of their columns in its order, above the rest, which keep the order their links give
+them, and `labels` gives the name written for a node by its id, so two nodes can read one name. `sankey()` takes `text`
+as a string per node and the same `order`. See [A checkout funnel as a sankey](/examples/sankey-funnel).
+
+## The marks
+
+An example that names its chart is an easy chart, which makes the mark from its data; the others are on
+this page, and give it to `plot()`.
+
+| Mark                                                 | Draws                                              | Example                                                      |
+| ---------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------ |
+| [`line`](/reference/line)                            | a line through points, straight, stepped or smooth | [Reference lines and zones](#reference-lines-and-zones)      |
+| [`area`](/reference/area)                            | an area from zero, or a band between two columns   | [Stacked areas](/examples/area-stacked), an `areaChart`      |
+| [`bar`](/reference/bar)                              | bars between explicit bounds, either way up        | [Histogram](/examples/histogram), a `histogramChart`         |
+| [`dots`](/reference/dots)                            | points, each with its own radius                   | [Bubbles](/examples/bubbles), a `scatterChart`               |
+| [`ticks`](/reference/ticks)                          | a vertical tick at each point                      | [Axes](#axes)                                                |
+| [`box`](/reference/box)                              | box plots from five numbers                        | [Box plot](/examples/box-plot), a `boxPlotChart`             |
+| [`errorBars`](/reference/error-bars)                 | a range at each point                              | [Error bars](/examples/error-bars), a `scatterChart`         |
+| [`candlestick`](/reference/candlestick)              | a wick and a body for each period                  | [Candlesticks](/examples/candlesticks), a `candlestickChart` |
+| [`heatmap`](/reference/heatmap)                      | a grid of coloured cells                           | [Heatmap](/examples/heatmap), a `heatmapChart`               |
+| [`arcs`](/reference/arcs)                            | the slices of a pie or a donut                     | [Pie and donut](/examples/pie-donut), a `pieChart`           |
+| [`radar`](/reference/radar)                          | series round spokes                                | [Radar](/examples/radar), a `radarChart`                     |
+| [`radialBars`](/reference/radial-bars)               | one bar per value, each on its own ring            | [Radial bars](/examples/radial-bars), a `radialBarChart`     |
+| [`funnel`](/reference/funnel)                        | stages as wide as their values                     | [Funnel](/examples/funnel), a `funnelChart`                  |
+| [`sankey`](/reference/sankey)                        | flows between nodes                                | [Sankey](/examples/sankey), a `sankeyChart`                  |
+| [`treemap`](/reference/treemap)                      | a tree's leaves as nested rectangles               | [Treemap](/examples/treemap), a `treemapChart`               |
+| [`sunburst`](/reference/sunburst)                    | a tree as rings round a centre                     | [Sunburst](/examples/sunburst), a `sunburstChart`            |
+| [`rule`](/reference/rule), [`zone`](/reference/zone) | a reference line, a band between two values        | [Reference lines and zones](#reference-lines-and-zones)      |
+
+## Helpers
+
+Some data needs shaping before a mark takes it. These plain functions do it:
+
+- `bin(values, 20)` counts values into 20 bins, as `bar({ ...bin(values, 20), color })`.
+- `cumulate(values)` gives the running total of a column in its order, `NaN` adding zero; given as its second argument a
+  `Float64Array` at least as long as the first, it fills that and returns it.
+- `stack([a, b, c])` gives each series the `y1` and `y2` of its layer. To stack series that a legend can hide, give
+  each `area` or `bar` the same `stack` id instead: the chart does not restack layers given as `y1` and `y2`, so with
+  `stack()` call it again in `onHiddenChange` on the series still shown. Either way negative values stack downwards;
+  with an id a tooltip and `onClick` report a layer's own value.
+- `fiveNumbers(groups)` gives the columns a `box` takes. The whiskers go to the minimum and the maximum: leave
+  outliers out and draw them with `dots`.
+- `fromTree(tree)` and `fromLinks(links)` turn nested objects and a list of links into the columns of a treemap,
+  a sunburst or a sankey.
+- `gradient(0.4, 0)` is a fill that fades from 0.4 opacity to none; `sequential({ stops })` is a heatmap's colour
+  scale.
+
+A mark of your own is an object with the `Mark` shape from the package's types.
+
+The package imports in Node, where the marks and helpers such as `bin()` and `stack()` run; `plot()` needs a browser.
+
+## Where to go next
+
+- [Interaction](/guides/interaction): the legend, the tooltip, zoom, the brush and clicks.
+- [Updates and animation](/guides/updates-and-animation): changing a chart once it is drawn.
+- [The plot() reference](/reference/plot): every option `plot()` takes.

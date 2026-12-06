@@ -1,0 +1,121 @@
+---
+title: Custom element
+summary: <swift-plot>, a chart as an HTML element given a { chart, props } spec, for pages without React or Vue, server-rendered HTML and a CDN.
+order: 16
+---
+
+import { Code } from 'astro:components';
+import core from '../../../../packages/core/package.json';
+import { theme } from '../../code-theme';
+
+## Define, then use
+
+`swiftplot/element` exports `define(kinds)`, which defines `<swift-plot>` the first time and registers the chart
+functions a spec may name. Register only the charts the page uses, and the bundle carries only those:
+
+```js
+import { barChart, lineChart } from 'swiftplot/charts';
+import { define } from 'swiftplot/element';
+
+define({ line: lineChart, bar: barChart });
+
+const chart = document.querySelector('swift-plot');
+chart.spec = { chart: 'line', props: { data: rows, x: 'date', y: ['api', 'web'] } };
+```
+
+`define()` called again, or by another copy of swiftplot on the page, adds to the same list; a name already registered
+keeps its first function and warns once. [A chart as an HTML element](/examples/custom-element) shows the element in
+each framework.
+
+## A spec
+
+A spec is `{ chart, props }`: `chart` a name given to `define()`, `props` that chart's props, exactly as the chart
+function takes them. It is the shape [`swiftplot/schema.json`](/guides/mcp-apps#the-schema-as-the-tools-output)
+describes for the sixteen charts under the names `swiftplot/element/all` registers.
+
+## Attribute or property
+
+The element takes its spec as the `spec` property or as a `spec` attribute holding the same JSON, and the later of
+the two wins:
+
+```html
+<swift-plot
+  spec='{"chart":"bar","props":{"data":[{"day":"Mon","orders":12},{"day":"Tue","orders":19}]}}'
+></swift-plot>
+```
+
+JSON holds no functions, so a formatter, an accessor or a callback such as `onClick` goes through the property only.
+A `format` of number options is JSON, though: `"yAxis": { "format": { "style": "currency", "currency": "EUR" } }`
+writes a currency from the attribute, in the spec's `locale`, else in en-US.
+The two do not mix: a spec set through the attribute replaces one set through the property, functions and all.
+
+- In React 19, `<swift-plot spec={spec} />` sets the property. React 18 sets attributes only, so give it
+  `spec={JSON.stringify(spec)}`, or set the property from a ref.
+- In Vue, `<swift-plot .spec="spec" />` sets the property, and the compiler is told the tag is an element:
+  `compilerOptions.isCustomElement = tag => tag === 'swift-plot'`.
+
+## Each spec replaces the last
+
+A new spec is the whole chart, not a change to the last one: a prop it leaves out goes back to its default. That
+includes the state an easy chart otherwise keeps when a prop is left out, `hidden`, `view`, `selected`,
+`pointer` and `focused`, so a series the reader hid with the legend shows again and a zoom goes back to the whole domain. The chart
+is updated in place where it can be, so a spec with new data or colours animates; one of another kind replaces it.
+
+Removing the element destroys its chart, and putting it back draws its spec again.
+
+## Size and theme
+
+The element is a block. With no height from CSS it fills a parent that has a height, and is 300 px tall otherwise, as
+the React and Vue components do. Its theme is `'auto'` unless the spec gives one. It needs no `'unsafe-inline'` under
+a Content-Security-Policy: its styles are a constructed sheet in its shadow root.
+
+CSS variables and the font family inherit into the shadow root, so the `--swiftplot-` variables and the font of the
+page around the element reach its chart as they reach any other
+([Set it once in CSS](/guides/themes-and-colours#set-it-once-in-css)). After a change the chart cannot see, such as a
+class toggled on an element around it, `document.querySelector('swift-plot').refresh()` reads them again.
+
+## Your own nodes over the chart
+
+The chart lives in the element's shadow root, so a framework that diffs the element's children, or an htmx swap
+around it, leaves the canvas alone. The element's own children are shown in the chart's overlay, over the chart and
+under its tooltip; place them from `onLayout` and `onHover` in a spec set through the property. The pointer passes
+through them to the chart unless a child takes it with `pointer-events: auto`.
+
+## Errors
+
+A spec that is not JSON, not `{ chart, props }`, or whose props the chart throws on fires a `swift-plot-error` event,
+an `ErrorEvent` with the `error` and its `message`, and the last good chart stays on screen and goes on taking
+specs:
+
+```js
+chart.addEventListener('swift-plot-error', e => console.error(e.message));
+```
+
+A chart name not registered yet fires the event too, and is drawn once `define()` registers it, if the element still
+asks for it.
+
+## From a CDN
+
+`swiftplot/element/all` registers all sixteen charts under their names without `Chart`: `line`, `area`, `bar`,
+`scatter`, `pie`, `funnel`, `radialBar`, `radar`, `heatmap`, `histogram`, `boxPlot`, `candlestick`, `combo`,
+`sankey`, `treemap` and `sunburst`. On a page with no build step it is one script:
+
+<Code
+  lang="html"
+  theme={theme}
+  code={`<script type="module" src="https://esm.sh/swiftplot@${core.version}/element/all"></script>
+
+<swift-plot spec='{"chart":"pie","props":{"data":[["Search",420],["Direct",260]],"inner":0.6}}'></swift-plot>`}
+/>
+
+Keep the version in the URL, so a new release cannot change the page. For an integrity hash, bundle the script or
+serve the file yourself: esm.sh builds its output for each browser.
+
+## Export
+
+[`toBlob`](/guides/export) takes the element as it takes a chart: `toBlob(document.querySelector('swift-plot'))`.
+
+## Where to go next
+
+- [`define`](/reference/define) in the reference.
+- [MCP Apps](/guides/mcp-apps): a view on `<swift-plot>` that draws a tool's result inside an AI conversation.

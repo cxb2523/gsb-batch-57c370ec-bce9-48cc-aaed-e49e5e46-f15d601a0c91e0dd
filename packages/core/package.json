@@ -1,0 +1,68 @@
+{
+  "name": "swiftplot",
+  "version": "0.11.0",
+  "description": "Small, fast charts on Canvas 2D and WebGL2",
+  "keywords": [
+    "chart",
+    "charts",
+    "plot",
+    "canvas",
+    "webgl",
+    "visualization",
+    "dataviz",
+    "timeseries",
+    "typescript"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GusevP/swiftplot.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://swiftplot.dev",
+  "bugs": {
+    "url": "https://github.com/GusevP/swiftplot/issues"
+  },
+  "type": "module",
+  "sideEffects": [
+    "./dist/element/all.js"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./charts": {
+      "types": "./dist/charts/index.d.ts",
+      "default": "./dist/charts/index.js"
+    },
+    "./element": {
+      "types": "./dist/element/index.d.ts",
+      "default": "./dist/element/index.js"
+    },
+    "./element/all": {
+      "types": "./dist/element/all.d.ts",
+      "default": "./dist/element/all.js"
+    },
+    "./schema.json": "./dist/schema.json"
+  },
+  "files": [
+    "dist",
+    "llms-full.txt"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json && node -e \"const fs = process.getBuiltinModule('fs'); fs.writeFileSync('dist/schema.json', JSON.stringify(JSON.parse(fs.readFileSync('schema.json', 'utf8')))); fs.copyFileSync('../../llms-full.txt', 'llms-full.txt')\"",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json",
+    "test": "vitest run && vitest run -c vitest.dom.config.ts",
+    "test:import": "node test/import.mjs"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^30.0.0",
+    "@vitest/browser-playwright": "^5.1.1",
+    "happy-dom": "^21.0.4",
+    "jsdom": "^31.0.1",
+    "playwright": "^1.65.1",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.1"
+  }
+}

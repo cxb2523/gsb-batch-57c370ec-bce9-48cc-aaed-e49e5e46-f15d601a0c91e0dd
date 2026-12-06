@@ -1,0 +1,298 @@
+---
+title: React and Vue
+summary: The components of the easy charts, Plot for the explicit API, and how they take state, errors, server rendering and updates. The code beside each chart follows the framework picked in the top bar.
+llms: The React and Vue components of the easy charts, Plot for the explicit API, and how they take state, errors, server rendering and updates.
+order: 6
+---
+
+import GuideExample from '../../components/GuideExample.astro';
+
+## The components
+
+`@swiftplot/react` (React 18.3 or 19) and `@swiftplot/vue` (Vue 3.4 or later) make a component of each chart from data,
+such as `LineChart`, `PieChart` and `SankeyChart`, and `Plot` for `plot()`. Each takes the props of its function,
+renders one `div`, creates the chart after mount, sends it only what changed on each render and destroys it on unmount.
+[Getting started](/guides/getting-started) installs them and gives a chart its height.
+
+<div data-for="js">
+
+The code beside each chart below is plain JavaScript while JavaScript is picked in the top bar. Pick React or Vue there
+to see the components.
+
+</div>
+
+## A chart from data
+
+`BarChart` takes the props of `barChart`. Its props are checked against the data's type in JSX and in Vue templates, so
+`y="nope"` on rows without that field is a type error. `createElement` and `h()` do not infer the data's type: give it,
+as in `h(LineChart<Row[]>, props)`, and the field names are checked as in a template. `className` in React or `class`
+in Vue, `style` and `id` go to the `div`.
+
+<GuideExample id="bar-grouped" />
+
+Its Values switch sets `text`, which writes each bar's value over it, a stack's sum over the stack.
+
+Changing `legend`, `tooltip`, `zoom`, `animate` or `brush` on such a component creates the chart again, and keeps a
+zoomed window and the hidden series, so the switches below need no `key`.
+
+## Plot
+
+`Plot` takes every `plot()` option as a prop: the marks, the axes, `use` and the rest. Use it to mix marks in a
+way no easy chart does, for a mark of your own, or to pass large typed arrays straight in. In Vue the code builds the
+options in `<script setup>`, typed `PlotProps` from `@swiftplot/vue`, and binds them with `v-bind`.
+
+`use` is read when the chart mounts, as in `plot()`, so to change the features, change the component's `key`. The code
+for the radar below gives `Plot` a key that differs with Legend, so turning the legend off or on mounts a new chart.
+The tooltip, keyboard access and the data table are props as well, `tooltip={tip}`, `a11y={tip}` and
+`table={{ tip, x: 'Date' }}`, given the tooltip's options: a new tip of the same mode is read from then on and keeps
+the chart, so a tooltip whose text closes over the data follows it on a re-render with no `key`
+([Interaction](/guides/interaction#the-tooltip-as-a-prop)). Give the tooltip there or in `use`, not both.
+
+```tsx
+const tip = useMemo(
+  () => ({
+    mode: 'x' as const,
+    snap: (x: number) => Math.min(Math.max(Math.round(x), 0), days.length - 1),
+    title: (i: number) => days[i] ?? '',
+    value: (v: number) => v.toFixed(0),
+  }),
+  [days],
+);
+return <Plot y={y} marks={marks} tooltip={tip} a11y={tip} table={{ tip, x: 'Day' }} />;
+```
+
+```vue
+<Plot v-bind="options" :tooltip="tip" :a11y="tip" :table="{ tip, x: 'Day' }" />
+```
+
+<GuideExample id="guide-plot" />
+
+`Plot` follows the page as the components of the easy charts do: its `theme` defaults to `'auto'`, and `'light'`,
+`'dark'` or a theme object fixes it. The colours of its marks are the app's to pick.
+[Themes and colours](/guides/themes-and-colours) has the rest.
+
+## State
+
+`view`, `hidden`, `selected` and `pointer` are kept by the chart unless the prop is given. To control `view`, `hidden`
+or `pointer`, pass it and set it from its change. In React the changes come to `onViewChange`, `onHiddenChange` and
+`onPointerChange`:
+
+```tsx
+import { LineChart } from '@swiftplot/react';
+import { useState } from 'react';
+import type { Options } from 'swiftplot';
+import rows from './requests.json';
+
+export function Requests() {
+  const [view, setView] = useState<Options['view']>();
+  return <LineChart data={rows} zoom view={view} onViewChange={setView} />;
+}
+```
+
+In Vue they are events: `v-model:view`, `v-model:hidden` and `v-model:pointer`, and `@click`, `@layout` and `@hover`.
+
+```vue
+<script setup lang="ts">
+import { LineChart } from '@swiftplot/vue';
+import type { Options } from 'swiftplot';
+import { ref } from 'vue';
+import rows from './requests.json';
+
+const view = ref<Options['view']>();
+</script>
+
+<template>
+  <LineChart :data="rows" zoom v-model:view="view" />
+</template>
+```
+
+`selected` is a plain prop in both: the app sets it, from a click for example. So is `focused`, the series drawn on
+top while the pointer and the legend focus none, set from a list of your own as in
+[Dashed forecasts](/examples/line-dashed): `focused={name}` in React, `:focused="name"` in Vue, `null` for none.
+
+## Your own nodes over the chart
+
+Every component renders nodes of yours over its chart, with the layout and the hover that `onLayout` and `onHover` report:
+[Drawing over the chart](/guides/interaction#drawing-over-the-chart) has what is in them and how a child that takes the
+pointer behaves. In React give a function as children:
+
+```tsx
+import { ScatterChart } from '@swiftplot/react';
+import rows from './points.json';
+
+export function Points() {
+  return (
+    <ScatterChart data={rows} tooltip={false}>
+      {(layout, hover) =>
+        hover?.hit && (
+          <div style={{ position: 'absolute', left: hover.hit.px, top: hover.hit.py }}>
+            {hover.hit.x}, {hover.hit.y}
+          </div>
+        )
+      }
+    </ScatterChart>
+  );
+}
+```
+
+In Vue it is the default slot:
+
+```vue
+<script setup lang="ts">
+import { ScatterChart } from '@swiftplot/vue';
+import rows from './points.json';
+</script>
+
+<template>
+  <ScatterChart :data="rows" :tooltip="false" v-slot="{ hover }">
+    <div
+      v-if="hover?.hit"
+      :style="{ position: 'absolute', left: `${hover.hit.px}px`, top: `${hover.hit.py}px` }"
+    >
+      {{ hover.hit.x }}, {{ hover.hit.y }}
+    </div>
+  </ScatterChart>
+</template>
+```
+
+- `layout.xPx` and `layout.yPx` are there only on a chart with axes. On a pie, radial bars or a sunburst, `layout.cx`,
+  `layout.cy` and `layout.r` give the centre of the circle they fill and its radius, in CSS pixels; a radar draws
+  inside that circle, smaller by its spoke names. A node of your own in a donut's hole:
+
+```tsx
+<PieChart data={rows} inner={0.6}>
+  {layout =>
+    layout.cx !== undefined && (
+      <div style={{ position: 'absolute', left: layout.cx, top: layout.cy, translate: '-50% -50%' }}>…</div>
+    )
+  }
+</PieChart>
+```
+
+```vue
+<PieChart :data="rows" :inner="0.6" v-slot="{ layout }">
+  <div
+    v-if="layout.cx !== undefined"
+    :style="{ position: 'absolute', left: `${layout.cx}px`, top: `${layout.cy}px`, translate: '-50% -50%' }"
+  >
+    …
+  </div>
+</PieChart>
+```
+
+- The nodes are drawn with the data and the layout the chart has taken. While an update fails, React keeps the last
+  children function and calls it as the layout and the hover change. Vue leaves the slot as it was drawn, and hides it once
+  the hover it was drawn with or the layout changes.
+- In React the nodes move in the same frame as the canvas, where state of your own set from `onLayout` may land a frame
+  later: place what must not trail a zoom from the children's arguments.
+- An axis's `to` and `from` must stay the same functions between renders, as `onLayout` compares them by identity: made
+  inline, with state set from `onLayout`, they would loop. State set from `onHover` does not loop, also with data made anew
+  with equal values.
+
+[Your own markers and tooltip](/examples/overlay-tooltip) is a full example in each framework.
+
+## Size
+
+`width` and `height`, in pixels, size the `div`, and `style` wins over them. The chart measures the `div` and follows
+whatever resizes it: a class, a parent, a media query. With no height from `height`, `style` or CSS, the `div` fills a
+parent that has a height and is 300 px tall otherwise, so a class added later wins, in a cascade layer such as
+Tailwind's or not.
+
+The fallback is a `<style>` kept first in the document's head, or in the shadow root, and inserted only for a chart
+with no height; under a strict policy see [Content-Security-Policy](#content-security-policy). A chart mounted in a
+detached element falls back once the element is attached.
+
+A chart rendered into another window, through `createPortal` in React or `<Teleport>` in Vue, works there: the
+component is mounted in that window, so nothing has to be destroyed by hand. A Teleport whose `to` or `disabled` changes
+moves the chart to another document without remounting it, and the chart keeps the first window. `to` for another
+window is an element, not a string, so key the Teleport on an id the app keeps for each window or target, such as
+`:key="disabled ? 'inline' : targetId"`.
+
+## Content-Security-Policy
+
+swiftplot draws under a strict policy such as
+`default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:`, or one of script and style nonces. The
+core needs no `'unsafe-inline'` and no `'unsafe-eval'`: it styles elements only through their properties, which no
+policy blocks, and it evaluates no strings, starts no workers and inserts no scripts or `<style>` elements.
+
+The React and Vue components add one rule, the height fallback above, as a `<style>`. A policy without
+`'unsafe-inline'` in `style-src` blocks it unless it is let through:
+
+- **Style nonces.** The `<style>` takes the `nonce` of the first `<style>` or stylesheet `<link>` in the document
+  that has one. A script's nonce is never used: a page may give scripts and styles different nonces, and a script nonce
+  would not let a style through. Nothing else is needed.
+- **Any other policy.** Link the stylesheet the packages ship, `@swiftplot/react/styles.css` or
+  `@swiftplot/vue/styles.css` (the same rule; one is enough), before the app's own styles, and in each shadow root that
+  holds a chart. A component whose document or shadow root already has the rule adds no `<style>`.
+
+A chart given a height by `height`, `style` or CSS needs neither: the fallback is inserted only for a chart with no
+height. A server-rendered chart is the exception for `height` and `style`: the server writes them into a `style`
+attribute, which a `style-src` without `'unsafe-inline'` blocks, so the chart is only as tall as its parent makes it.
+Size a server-rendered chart with a class from the app's own stylesheet instead, or give it no height and link the
+shipped stylesheet above.
+
+## Errors
+
+A missing field, or an accessor or formatter that throws, goes to `onError` in React or `@error` in Vue, and the last
+good chart stays. Without a handler the error is thrown to the nearest error boundary in React, or to Vue's own error
+handling, `onErrorCaptured` and `app.config.errorHandler`.
+
+A failed render is tried again when a chart prop other than a callback changes; a changed callback still reaches the
+last good chart. A failure is reported once, until its message, the data's length (each column's, for an object of
+columns) or another prop that is not a function changes, so inline props, data rebuilt during render and a handler that
+sets state cannot loop, unless the message itself changes on every attempt. Rows are never read for this, so new data of
+the same length that fails with the same message is not reported again.
+
+## Server rendering
+
+The server renders the `div` alone, and the client hydrates the same markup and creates the chart after hydration. The
+React entry is marked `'use client'`. With no height from `height`, `style` or CSS, a chart fills a parent that has a
+height and is 300 px tall otherwise, but that fallback is applied in the browser: give a server-rendered chart a
+`height`, or a CSS height, to reserve its space before hydration; under a strict `style-src`, a CSS height (see
+[Content-Security-Policy](#content-security-policy)).
+
+## A ref, for export and refresh()
+
+A ref on a component, typed `ChartRef` from `swiftplot`, is what `toBlob` exports the chart from. Its one method is
+`refresh()`, which reads the chart's styles again after a change it cannot see, such as a class toggled on an element
+around it; everything else is controlled through the props. [Export](/guides/export) has a Download PNG button.
+
+Call `refresh()` once the class is in the DOM: in React from an effect, in Vue from a watcher with `flush: 'post'`.
+
+```tsx
+const chart = useRef<ChartRef>(null);
+useEffect(() => chart.current?.refresh(), [brand]);
+```
+
+```ts
+const chart = ref<ChartRef | null>(null);
+watch(brand, () => chart.value?.refresh(), { flush: 'post' });
+```
+
+[Set it once in CSS](/guides/themes-and-colours#read-again) says what it reads, and
+[Colours and a font set once in CSS](/examples/css-defaults) calls it in each framework.
+
+## Tests in jsdom and happy-dom
+
+A chart mounts in jsdom and happy-dom without a canvas backend, given a numeric `width` and `height`: it writes its
+axes, legend, labels and live region and draws nothing. [Testing](/guides/testing) shows what to assert on.
+
+## Keep renders cheap
+
+- Each render compares the props by identity, and the chart then compares them by value, so an inline object such as
+  `xAxis={{ label: 'Day' }}`, `compare={{ days: 30 }}` or `order={['Paid', 'Failed']}` costs little.
+- `theme` is the exception: replacing it reads the [CSS variables](/guides/themes-and-colours#css-variables) again, as
+  `refresh()` on the ref does, so an inline theme object has the variables read on each render. Keep it outside the
+  component.
+- `data` built during render and inline accessors are converted again on every render, and an inline `xAxis.format`
+  repaints the data. Build them outside render, or with `useMemo` and `useCallback`.
+- In Vue keep the data in a `shallowRef` and replace the array. A deep `ref` wraps every row for nothing the chart uses.
+- Data changed in place, with every prop unchanged, is not noticed. For the easy charts pass a new array or bump
+  `dataVersion`. `Plot` has no `dataVersion`: pass new marks whose changed column is a new array or a view of it, such
+  as `y.subarray(0)`.
+
+## Where to go next
+
+- [Large data](/guides/large-data): when a chart switches to WebGL, and how to pass large columns.
+- [Updates and animation](/guides/updates-and-animation): updating `Plot`, and changing its features.
+- [The reference](/reference): a page for each easy chart, with every prop of its components, its type and default.

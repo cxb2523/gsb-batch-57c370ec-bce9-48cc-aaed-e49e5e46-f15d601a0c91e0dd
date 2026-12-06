@@ -1,0 +1,16 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "compilerOptions": {
+    "paths": {
+      "swiftplot": ["../packages/core/src/index.ts"],
+      "swiftplot/charts": ["../packages/core/src/charts/index.ts"],
+      "swiftplot/element": ["../packages/core/src/element/index.ts"],
+      "swiftplot/element/all": ["../packages/core/src/element/all.ts"],
+      "swiftplot/schema.json": ["../packages/core/schema.json"],
+      "@swiftplot/react": ["../packages/react/src/index.ts"],
+      "@swiftplot/vue": ["../packages/vue/src/index.ts"]
+    }
+  },
+  "include": [".astro/types.d.ts", "**/*"],
+  "exclude": ["dist", ".codegen-check", ".recipes-check", "src/examples/scripted/**/*.vue"]
+}

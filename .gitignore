@@ -1,0 +1,13 @@
+node_modules
+dist
+.vitest
+docs/
+.revmux/
+.release/
+packages/*/README.md
+packages/*/LICENSE
+packages/core/llms-full.txt
+site/.astro
+site/.codegen-check
+site/.recipes-check
+site/test-results
